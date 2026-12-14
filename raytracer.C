@@ -22,7 +22,6 @@
 #include <future>
 #include <iostream>
 #include <limits>
-#include <memory>
 #include <thread>
 #include <vector>
 
@@ -119,12 +118,15 @@ void DrawDetectorPlane(const PlaneDetectorDescription &detector,
   outline->Draw("same");
 }
 
-void DrawDetectorHistogram(const PlaneDetectorHistogram &detectorHistogram) {
+void DrawDetectorHistogram(const PlaneDetectorHistogram &detectorHistogram,
+                           std::size_t index) {
   const PlaneDetectorDescription &detector = detectorHistogram.Description();
-  TCanvas *canvas =
-      new TCanvas("detector_histogram_canvas", detector.name.c_str(), 900, 700);
+  const std::string suffix = std::to_string(index);
+  TCanvas *canvas = new TCanvas(("detector_histogram_canvas_" + suffix).c_str(),
+                                detector.name.c_str(), 900, 700);
   TH2D *histogram = new TH2D(
-      "detected_light", (detector.name + ";Detector u;Detector v").c_str(),
+      ("detected_light_" + suffix).c_str(),
+      (detector.name + ";Detector u;Detector v").c_str(),
       detector.binsX, -detector.width * 0.5, detector.width * 0.5,
       detector.binsY, -detector.height * 0.5, detector.height * 0.5);
   histogram->SetDirectory(nullptr);
@@ -330,16 +332,16 @@ void raytracer(const SceneConfig &scene) {
   const TVector3 source = ToVector3(scene.sourcePosition);
   SceneBounds bounds;
   bounds.Include(source);
-  std::unique_ptr<PlaneDetectorHistogram> detectorHistogram;
+  std::vector<PlaneDetectorHistogram> detectorHistograms;
+  detectorHistograms.reserve(scene.detectors.size());
 
   for (const ObjectDescription &object : scene.objects) {
     DrawOpticalObject(object);
     bounds.IncludeObject(object);
   }
-  if (scene.detector) {
-    detectorHistogram =
-        std::make_unique<PlaneDetectorHistogram>(*scene.detector);
-    DrawDetectorPlane(*scene.detector, bounds);
+  for (const auto &detector : scene.detectors) {
+    detectorHistograms.emplace_back(detector);
+    DrawDetectorPlane(detector, bounds);
   }
 
   const int rayColors[] = {kAzure + 2, kBlue + 1,   kCyan + 2, kMagenta + 1,
@@ -381,8 +383,8 @@ void raytracer(const SceneConfig &scene) {
     for (const RaySegment &segment : ray.segments) {
       DrawSegment(segment, color, scene, bounds);
     }
-    if (detectorHistogram && ray.detectorHit) {
-      detectorHistogram->Record(*ray.detectorHit, ray.detectorIntensity);
+    for (const TracedDetectorHit &hit : ray.detectorHits) {
+      detectorHistograms.at(hit.detectorIndex).Record(hit.hit, hit.intensity);
     }
   }
 
@@ -422,7 +424,7 @@ void raytracer(const SceneConfig &scene) {
 
   canvas->Modified();
   canvas->Update();
-  if (detectorHistogram) {
-    DrawDetectorHistogram(*detectorHistogram);
+  for (std::size_t i = 0; i < detectorHistograms.size(); ++i) {
+    DrawDetectorHistogram(detectorHistograms[i], i);
   }
 }

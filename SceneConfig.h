@@ -2,7 +2,6 @@
 #define ROOT_RAY_TRACER_SCENE_CONFIG_H
 
 #include <array>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -52,7 +51,7 @@ struct SceneConfig {
   int maxBoundaryInteractions;
   int workerCount;
   std::vector<ObjectDescription> objects;
-  std::optional<PlaneDetectorDescription> detector;
+  std::vector<PlaneDetectorDescription> detectors;
 };
 
 SceneConfig LoadSceneConfig(const std::string &filePath);

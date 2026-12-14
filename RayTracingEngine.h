@@ -7,7 +7,6 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
-#include <optional>
 #include <vector>
 
 struct TracedRaySegment {
@@ -17,10 +16,15 @@ struct TracedRaySegment {
   double intensity;
 };
 
+struct TracedDetectorHit {
+  std::size_t detectorIndex;
+  DetectorHit hit;
+  double intensity;
+};
+
 struct TracedRay {
   std::vector<TracedRaySegment> segments;
-  std::optional<DetectorHit> detectorHit;
-  double detectorIntensity = 0.0;
+  std::vector<TracedDetectorHit> detectorHits;
 };
 
 std::vector<TracedRay>

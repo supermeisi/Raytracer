@@ -155,9 +155,10 @@ int main() {
             "boundary interaction limit should be loaded");
     Require(example.workerCount == 4,
             "example scene worker count should be loaded");
-    Require(example.detector.has_value(),
-            "example scene should configure a plane detector");
-    Require(example.detector->binsX == 100 && example.detector->binsY == 100,
+    Require(example.detectors.size() == 2 &&
+                example.detectors[1].name == "Reflection detector",
+            "example scene should configure both plane detectors");
+    Require(example.detectors[0].binsX == 100 && example.detectors[0].binsY == 100,
             "detector histogram dimensions should be loaded");
 
     TemporaryScene yamlBlockScene(R"yaml(
@@ -278,7 +279,7 @@ objects:
 )yaml"),
             "duplicate object names should be rejected");
 
-    PlaneDetectorHistogram detector(*example.detector);
+    PlaneDetectorHistogram detector(example.detectors[0]);
     const auto detectorHit =
         detector.Intersect({0.0, 0.0, -8.0}, {0.0, 0.0, 1.0}, 30.0);
     Require(detectorHit.has_value(),
@@ -313,9 +314,121 @@ objects:
       "objects":[{"type":"sphere","center":[0,0,0],"radius":1,
                   "refractive_index":1.5,"color":800}]
     })json");
-    Require(!LoadSceneConfig(detectorDisabledScene.Path().string())
-                 .detector.has_value(),
+    Require(LoadSceneConfig(detectorDisabledScene.Path().string())
+                .detectors.empty(),
             "scene should allow the detector to be omitted");
+    TemporaryScene legacyDetectorScene(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
+                "opening_angle_degrees":0},
+      "path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "detector":{"name":"legacy","center":[0,0,8],"normal":[0,0,1],
+                  "u_axis":[1,0,0],"width":10,"height":10,"bins_x":10,
+                  "bins_y":10,"color":2},
+      "objects":[{"type":"sphere","center":[0,0,0],"radius":1,
+                  "refractive_index":1.5,"color":800}]
+    })json");
+    const auto legacy = LoadSceneConfig(legacyDetectorScene.Path().string());
+    Require(legacy.detectors.size() == 1 && legacy.detectors[0].name == "legacy",
+            "legacy single-detector scenes should still load");
+    TemporaryScene emptyDetectorsScene(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
+                "opening_angle_degrees":0},
+      "path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "detectors":[],
+      "objects":[{"type":"sphere","center":[0,0,0],"radius":1,
+                  "refractive_index":1.5,"color":800}]
+    })json");
+    Require(LoadSceneConfig(emptyDetectorsScene.Path().string()).detectors.empty(),
+            "an empty detector array should disable detection");
+
+    TemporaryScene multipleDetectorsScene(R"yaml(
+source:
+  position: [0, 0, -3]
+  direction: [0, 0, 1]
+  ray_count: 1
+  opening_angle_degrees: 0
+path_length: 20
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+detectors:
+  - name: front
+    center: [0, 0, 2]
+    normal: [0, 0, -1]
+    u_axis: [1, 0, 0]
+    width: 10
+    height: 10
+    bins_x: 10
+    bins_y: 10
+    color: 2
+  - name: back
+    center: [0, 0, -4]
+    normal: [0, 0, 1]
+    u_axis: [1, 0, 0]
+    width: 10
+    height: 10
+    bins_x: 8
+    bins_y: 8
+    color: 4
+objects:
+  - type: sphere
+    center: [0, 0, 0]
+    radius: 1
+    refractive_index: 1.5
+    color: 800
+)yaml");
+    SceneConfig multiple = LoadSceneConfig(multipleDetectorsScene.Path().string());
+    Require(multiple.detectors.size() == 2 &&
+                multiple.detectors[0].name == "front" &&
+                multiple.detectors[1].binsX == 8,
+            "detector array should load every detector in order");
+    std::atomic<std::size_t> multiCompleted{0};
+    const auto multiRays = TraceRaysParallel(
+        multiple, {{0.0, 0.0, 1.0}}, 1, multiCompleted);
+    std::vector<PlaneDetectorHistogram> multiHistograms;
+    for (const auto &description : multiple.detectors) {
+      multiHistograms.emplace_back(description);
+    }
+    for (const auto &hit : multiRays[0].detectorHits) {
+      multiHistograms.at(hit.detectorIndex).Record(hit.hit, hit.intensity);
+    }
+    Require(multiRays[0].detectorHits.size() == 3 &&
+                std::abs(multiHistograms[0].TotalIntensity() - 0.9216) < 1e-10 &&
+                std::abs(multiHistograms[1].TotalIntensity() - 0.076864) < 1e-10,
+            "all transmitted and reflected branches should reach their detectors: " +
+                std::to_string(multiRays[0].detectorHits.size()) + " hits, " +
+                std::to_string(multiHistograms[0].TotalIntensity()) + " front, " +
+                std::to_string(multiHistograms[1].TotalIntensity()) + " back");
+    const auto parallelMultiRays = TraceRaysParallel(
+        multiple, {{0.0, 0.0, 1.0}, {0.0, 0.0, 1.0}}, 2, multiCompleted);
+    for (const auto &ray : parallelMultiRays) {
+      Require(ray.detectorHits.size() == multiRays[0].detectorHits.size(),
+              "parallel tracing should retain all detector hits");
+      for (std::size_t i = 0; i < ray.detectorHits.size(); ++i) {
+        Require(ray.detectorHits[i].detectorIndex ==
+                        multiRays[0].detectorHits[i].detectorIndex &&
+                    ray.detectorHits[i].intensity ==
+                        multiRays[0].detectorHits[i].intensity,
+                "parallel tracing should preserve detector hit assignments");
+      }
+    }
+
+    multiple.detectors[0].center = {0, 0, -1.5};
+    multiple.detectors[1].center = {0, 0, -2};
+    const auto nearestRays = TraceRaysParallel(
+        multiple, {{0.0, 0.0, 1.0}}, 1, multiCompleted);
+    Require(nearestRays[0].detectorHits.size() == 1 &&
+                nearestRays[0].detectorHits[0].detectorIndex == 1 &&
+                std::abs(nearestRays[0].segments.back().end[2] + 2.0) < 1e-12,
+            "nearest detector should absorb the ray regardless of array order");
+    multiple.detectors[0].center = multiple.detectors[1].center;
+    const auto tiedRays = TraceRaysParallel(
+        multiple, {{0.0, 0.0, 1.0}}, 1, multiCompleted);
+    Require(tiedRays[0].detectorHits.size() == 1 &&
+                tiedRays[0].detectorHits[0].detectorIndex == 0,
+            "equal-distance detector hits should select the first detector");
 
     TemporaryScene additionalShapesScene(R"json({
       "source":{"position":[0,0,-20],"direction":[0,0,1],"ray_count":1,
@@ -458,6 +571,7 @@ objects:
     }
 
     SceneConfig threadedScene = example;
+    threadedScene.detectors.resize(1);
     threadedScene.rayCount = 64;
     threadedScene.openingAngleDegrees = 30.0;
     const auto threadedDirections = GenerateRayDirections(threadedScene);
@@ -486,30 +600,30 @@ objects:
                     serial.intensity == parallel.intensity,
                 "thread count should not change traced ray results");
       }
-      Require(serialRays[ray].detectorHit.has_value() ==
-                  parallelRays[ray].detectorHit.has_value(),
+      Require(serialRays[ray].detectorHits.size() ==
+                  parallelRays[ray].detectorHits.size(),
               "thread count should not change detector hit results");
-      if (serialRays[ray].detectorHit) {
-        Require(serialRays[ray].detectorHit->binX ==
-                        parallelRays[ray].detectorHit->binX &&
-                    serialRays[ray].detectorHit->binY ==
-                        parallelRays[ray].detectorHit->binY &&
-                    serialRays[ray].detectorIntensity ==
-                        parallelRays[ray].detectorIntensity,
+      for (std::size_t i = 0; i < serialRays[ray].detectorHits.size(); ++i) {
+        const auto &serial = serialRays[ray].detectorHits[i];
+        const auto &parallel = parallelRays[ray].detectorHits[i];
+        Require(serial.detectorIndex == parallel.detectorIndex &&
+                    serial.hit.binX == parallel.hit.binX &&
+                    serial.hit.binY == parallel.hit.binY &&
+                    serial.intensity == parallel.intensity,
                 "thread count should not change detector hit bins");
       }
     }
 
-    PlaneDetectorHistogram serialHistogram(*threadedScene.detector);
-    PlaneDetectorHistogram parallelHistogram(*threadedScene.detector);
+    PlaneDetectorHistogram serialHistogram(threadedScene.detectors[0]);
+    PlaneDetectorHistogram parallelHistogram(threadedScene.detectors[0]);
     for (const TracedRay &ray : serialRays) {
-      if (ray.detectorHit) {
-        serialHistogram.Record(*ray.detectorHit, ray.detectorIntensity);
+      for (const auto &hit : ray.detectorHits) {
+        serialHistogram.Record(hit.hit, hit.intensity);
       }
     }
     for (const TracedRay &ray : parallelRays) {
-      if (ray.detectorHit) {
-        parallelHistogram.Record(*ray.detectorHit, ray.detectorIntensity);
+      for (const auto &hit : ray.detectorHits) {
+        parallelHistogram.Record(hit.hit, hit.intensity);
       }
     }
     Require(serialHistogram.Bins() == parallelHistogram.Bins() &&
@@ -518,6 +632,34 @@ objects:
             "serial and parallel detector histograms should match");
 
     Require(FailsToLoad("{"), "malformed JSON should be rejected");
+    Require(FailsToLoad(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
+                "opening_angle_degrees":0},
+      "path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "detectors":[{"center":[0,0,8],"normal":[0,0,1],"u_axis":[1,0,0],
+                    "width":10,"height":10,"bins_x":10,"bins_y":10,"color":2},
+                   {"center":[0,0,9],"normal":[0,0,1],"u_axis":[0,0,1],
+                    "width":10,"height":10,"bins_x":10,"bins_y":10,"color":2}],
+      "objects":[{"type":"sphere","center":[0,0,0],"radius":1,
+                  "refractive_index":1.5,"color":800}]
+    })json"), "invalid second detector should be rejected");
+    Require(FailsToLoad(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
+                "opening_angle_degrees":0},
+      "path_length":10, "detector":null, "detectors":[],
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "objects":[{"type":"sphere","center":[0,0,0],"radius":1,
+                  "refractive_index":1.5,"color":800}]
+    })json"), "singular and plural detector keys should not be combined");
+    Require(FailsToLoad(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
+                "opening_angle_degrees":0},
+      "path_length":10, "detectors":{},
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "objects":[{"type":"sphere","center":[0,0,0],"radius":1,
+                  "refractive_index":1.5,"color":800}]
+    })json"), "detectors must be an array");
     Require(FailsToLoad(R"json({
       "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
                 "opening_angle_degrees":0},

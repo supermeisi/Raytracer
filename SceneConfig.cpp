@@ -411,22 +411,23 @@ void ValidateScene(const SceneConfig &scene) {
     throw std::runtime_error("objects must contain at least one optical object");
   }
 
-  if (scene.detector) {
-    const PlaneDetectorDescription &detector = *scene.detector;
+  for (std::size_t i = 0; i < scene.detectors.size(); ++i) {
+    const PlaneDetectorDescription &detector = scene.detectors[i];
+    const std::string prefix = "detectors[" + std::to_string(i) + "]";
     if (detector.width <= 0.0 || detector.height <= 0.0) {
       throw std::runtime_error(
-          "detector width and height must be greater than 0");
+          prefix + " width and height must be greater than 0");
     }
     if (detector.binsX < 1 || detector.binsX > 1000 || detector.binsY < 1 ||
         detector.binsY > 1000 ||
         static_cast<long long>(detector.binsX) * detector.binsY > 1000000) {
       throw std::runtime_error(
-          "detector bins_x and bins_y must be 1-1000 with at most 1000000 "
+          prefix + " bins_x and bins_y must be 1-1000 with at most 1000000 "
           "total bins");
     }
     if (detector.color < 0 ||
         detector.color > std::numeric_limits<short>::max()) {
-      throw std::runtime_error("detector.color is outside the ROOT color "
+      throw std::runtime_error(prefix + ".color is outside the ROOT color "
                                "index range");
     }
     const double normalMagnitude =
@@ -436,7 +437,7 @@ void ValidateScene(const SceneConfig &scene) {
     if (!std::isfinite(normalMagnitude) || !std::isfinite(axisMagnitude) ||
         normalMagnitude <= 0.0 || axisMagnitude <= 0.0) {
       throw std::runtime_error(
-          "detector.normal and detector.u_axis must be nonzero vectors");
+          prefix + ".normal and " + prefix + ".u_axis must be nonzero vectors");
     }
     const double axisNormalDot = (detector.uAxis[0] * detector.normal[0] +
                                   detector.uAxis[1] * detector.normal[1] +
@@ -444,7 +445,7 @@ void ValidateScene(const SceneConfig &scene) {
                                  axisMagnitude / normalMagnitude;
     if (std::abs(axisNormalDot) >= 1.0 - 1e-10) {
       throw std::runtime_error(
-          "detector.u_axis must not be parallel to detector.normal");
+          prefix + ".u_axis must not be parallel to its normal");
     }
   }
 
@@ -628,7 +629,7 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
                       maxBoundaryInteractions.get<int>(),
                       workerCount,
                       {},
-                      std::nullopt};
+                      {}};
 
     const Json &objects = root.at("objects");
     if (!objects.is_array()) {
@@ -837,33 +838,47 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
       resolveObject(i);
     }
 
-    if (root.contains("detector") && !root.at("detector").is_null()) {
-      const Json &detector = root.at("detector");
+    if (root.contains("detector") && root.contains("detectors")) {
+      throw std::runtime_error("use either detector or detectors, not both");
+    }
+    const auto readDetector = [&](const Json &detector,
+                                  const std::string &prefix) {
       if (!detector.is_object()) {
-        throw std::runtime_error("detector must be a YAML object or null");
+        throw std::runtime_error(prefix + " must be a YAML object");
       }
       const Json &binsX = detector.at("bins_x");
       const Json &binsY = detector.at("bins_y");
       const Json &colorValue = detector.at("color");
       if (!binsX.is_number_integer() || !binsY.is_number_integer()) {
-        throw std::runtime_error("detector.bins_x and detector.bins_y must "
-                                 "be integers");
+        throw std::runtime_error(prefix + ".bins_x and " + prefix +
+                                 ".bins_y must be integers");
       }
       if (!colorValue.is_number_integer()) {
-        throw std::runtime_error("detector.color must be an integer ROOT "
+        throw std::runtime_error(prefix + ".color must be an integer ROOT "
                                  "color index");
       }
 
-      scene.detector = PlaneDetectorDescription{
+      scene.detectors.push_back(PlaneDetectorDescription{
           detector.value("name", std::string("Plane detector")),
-          ReadVector3(detector.at("center"), "detector.center"),
-          ReadVector3(detector.at("normal"), "detector.normal"),
-          ReadVector3(detector.at("u_axis"), "detector.u_axis"),
-          ReadFiniteNumber(detector.at("width"), "detector.width"),
-          ReadFiniteNumber(detector.at("height"), "detector.height"),
+          ReadVector3(detector.at("center"), prefix + ".center"),
+          ReadVector3(detector.at("normal"), prefix + ".normal"),
+          ReadVector3(detector.at("u_axis"), prefix + ".u_axis"),
+          ReadFiniteNumber(detector.at("width"), prefix + ".width"),
+          ReadFiniteNumber(detector.at("height"), prefix + ".height"),
           binsX.get<int>(),
           binsY.get<int>(),
-          colorValue.get<int>()};
+          colorValue.get<int>()});
+    };
+    if (root.contains("detector") && !root.at("detector").is_null()) {
+      readDetector(root.at("detector"), "detector");
+    } else if (root.contains("detectors")) {
+      const Json &detectors = root.at("detectors");
+      if (!detectors.is_array()) {
+        throw std::runtime_error("detectors must be a YAML array");
+      }
+      for (std::size_t i = 0; i < detectors.size(); ++i) {
+        readDetector(detectors.at(i), "detectors[" + std::to_string(i) + "]");
+      }
     }
 
     ValidateScene(scene);

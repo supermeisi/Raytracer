@@ -238,7 +238,7 @@ bool IntersectObject(const ObjectDescription &object, const Vector &origin,
 
 TracedRay TraceRay(const SceneConfig &scene, const Vector &source,
                    const Vector &direction,
-                   const PlaneDetectorHistogram *detector) {
+                   const std::vector<PlaneDetectorHistogram> &detectors) {
   std::vector<RayState> pending{
       {source, Unit(direction), 0.0, -1, 1.0, 0}};
   TracedRay result;
@@ -274,20 +274,27 @@ TracedRay TraceRay(const SceneConfig &scene, const Vector &source,
         }
       }
 
-      if (detector != nullptr) {
-        const double maxDistance =
-            hitObject >= 0 ? std::min(remaining, hitDistance) : remaining;
-        const auto detectorHit =
-            detector->Intersect(state.origin, state.direction, maxDistance);
-        if (detectorHit) {
-          const Vector hit = Add(state.origin,
-                                 Scale(state.direction, detectorHit->distance));
-          result.segments.push_back(
-              {state.origin, hit, state.currentObject, state.intensity});
-          result.detectorHit = *detectorHit;
-          result.detectorIntensity = state.intensity;
-          break;
+      double maxDistance =
+          hitObject >= 0 ? std::min(remaining, hitDistance) : remaining;
+      std::optional<DetectorHit> nearestDetectorHit;
+      std::size_t detectorIndex = 0;
+      for (std::size_t i = 0; i < detectors.size(); ++i) {
+        const auto hit =
+            detectors[i].Intersect(state.origin, state.direction, maxDistance);
+        if (hit && (!nearestDetectorHit || hit->distance < maxDistance)) {
+          nearestDetectorHit = hit;
+          detectorIndex = i;
+          maxDistance = hit->distance;
         }
+      }
+      if (nearestDetectorHit) {
+        const Vector hit = Add(
+            state.origin, Scale(state.direction, nearestDetectorHit->distance));
+        result.segments.push_back(
+            {state.origin, hit, state.currentObject, state.intensity});
+        result.detectorHits.push_back(
+            {detectorIndex, *nearestDetectorHit, state.intensity});
+        break;
       }
 
       if (hitObject < 0 || hitDistance >= remaining) {
@@ -337,6 +344,7 @@ TracedRay TraceRay(const SceneConfig &scene, const Vector &source,
         transmitted.intensity = transmittedIntensity;
         pending.push_back(transmitted);
       }
+      break;
     }
   }
   return result;
@@ -369,9 +377,10 @@ TraceRaysParallel(const SceneConfig &scene,
   std::atomic<std::size_t> nextRay{0};
   completedRayCount.store(0, std::memory_order_relaxed);
   const Vector source = scene.sourcePosition;
-  std::optional<PlaneDetectorHistogram> detector;
-  if (scene.detector) {
-    detector.emplace(*scene.detector);
+  std::vector<PlaneDetectorHistogram> detectors;
+  detectors.reserve(scene.detectors.size());
+  for (const auto &detector : scene.detectors) {
+    detectors.emplace_back(detector);
   }
   std::exception_ptr workerError;
   std::mutex errorMutex;
@@ -388,8 +397,7 @@ TraceRaysParallel(const SceneConfig &scene,
             if (index >= directions.size()) {
               break;
             }
-            rays[index] = TraceRay(scene, source, directions[index],
-                                   detector ? &*detector : nullptr);
+            rays[index] = TraceRay(scene, source, directions[index], detectors);
             completedRayCount.fetch_add(1, std::memory_order_relaxed);
           }
         } catch (...) {

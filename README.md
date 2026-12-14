@@ -30,7 +30,7 @@ Pass another scene description to load it instead:
 ```
 
 The YAML scene format configures the source position and beam, path length,
-Fresnel branching controls, an optional finite plane detector, and an array of
+Fresnel branching controls, optional finite plane detectors, and an array of
 non-overlapping optical objects. The source's `ray_count` sets the exact number of
 rays, `direction` aims the center ray, and `opening_angle_degrees` sets the full
 cone angle (from 0 to 180 degrees). Rays are distributed over the cone using a
@@ -90,12 +90,13 @@ are approximated by their triangles; use a smaller deflection for higher
 fidelity at the cost of more triangles and slower tracing.
 The sample scenes import [demo_step_block.step](./models/demo_step_block.step).
 
-The detector has a center, surface normal, in-plane `u_axis`, physical width
+Each detector has a center, surface normal, in-plane `u_axis`, physical width
 and height, histogram bin counts, and outline color. The `u_axis` is projected
 onto the detector plane and the perpendicular `v` axis is derived from the
-normal. Rays hitting the detector are absorbed and their branch intensities
-are accumulated in the corresponding 2D histogram bin. Its outline appears in
-the 3D scene, with the ROOT `COLZ` histogram in a second canvas.
+normal. Each ray branch is absorbed by the nearest detector it hits, and its
+intensity is accumulated in that detector's 2D histogram. If detectors are at
+the same distance, the first in the list wins. Each outline appears in the 3D
+scene, with a separate ROOT `COLZ` histogram canvas for each detector.
 
 ```yaml
 source:
@@ -108,16 +109,25 @@ optics:
   minimum_branch_intensity: 0.01
   max_boundary_interactions: 8
   worker_count: 0
-detector:
-  name: Exit plane detector
-  center: [0, 0, 8]
-  normal: [0, 0, -1]
-  u_axis: [1, 0, 0]
-  width: 20
-  height: 20
-  bins_x: 100
-  bins_y: 100
-  color: 2
+detectors:
+  - name: Exit plane detector
+    center: [0, 0, 8]
+    normal: [0, 0, -1]
+    u_axis: [1, 0, 0]
+    width: 20
+    height: 20
+    bins_x: 100
+    bins_y: 100
+    color: 2
+  - name: Reflection detector
+    center: [0, 0, -10]
+    normal: [0, 0, 1]
+    u_axis: [1, 0, 0]
+    width: 20
+    height: 20
+    bins_x: 100
+    bins_y: 100
+    color: 4
 objects:
   - type: sphere
     name: glass_sphere
@@ -148,7 +158,9 @@ objects:
     color: 800
 ```
 
-Set `detector: null` or omit `detector` to disable detection. Detector bin
+Use `detectors: []` or omit detectors to disable detection. The existing
+single `detector` object (or `detector: null`) is also supported, but cannot
+be combined with `detectors`. Detector bin
 counts must be between 1 and 1000 per axis, with at most 1,000,000 bins total.
 Spheres use `radius`; boxes use full `size` along X/Y/Z; tubes use `radius` and
 `height`; cones use `bottom_radius`, `top_radius`, and `height` (set either
