@@ -7,12 +7,15 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include <utility>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -368,6 +371,8 @@ double BoundingRadius(const ObjectDescription &object) {
     }
     return std::sqrt(radiusSquared);
   }
+  case ObjectShape::Null:
+    return 0.0;
   }
   throw std::runtime_error("unknown optical object shape");
 }
@@ -446,6 +451,9 @@ void ValidateScene(const SceneConfig &scene) {
   for (std::size_t i = 0; i < scene.objects.size(); ++i) {
     const ObjectDescription &object = scene.objects[i];
     const std::string prefix = "objects[" + std::to_string(i) + "]";
+    if (object.shape == ObjectShape::Null) {
+      continue;
+    }
     if (object.shape == ObjectShape::Sphere && object.radius <= 0.0) {
       throw std::runtime_error(prefix + ".radius must be greater than 0");
     }
@@ -485,6 +493,10 @@ void ValidateScene(const SceneConfig &scene) {
 
     for (std::size_t j = 0; j < i; ++j) {
       const ObjectDescription &other = scene.objects[j];
+      if (other.shape == ObjectShape::Null ||
+          object.shape == ObjectShape::Null) {
+        continue;
+      }
       const double minDistance = objectBound + BoundingRadius(other);
       if (DistanceSquared(object.center, other.center) <=
           minDistance * minDistance) {
@@ -498,6 +510,61 @@ void ValidateScene(const SceneConfig &scene) {
 }
 
 } // namespace
+
+std::array<double, 3>
+RotateVector3(const std::array<double, 3> &vector,
+              const std::array<double, 3> &rotationDegrees) {
+  constexpr double kPi = 3.14159265358979323846;
+  const double x = rotationDegrees[0] * kPi / 180.0;
+  const double y = rotationDegrees[1] * kPi / 180.0;
+  const double z = rotationDegrees[2] * kPi / 180.0;
+  const double cosX = std::cos(x);
+  const double sinX = std::sin(x);
+  const double cosY = std::cos(y);
+  const double sinY = std::sin(y);
+  const double cosZ = std::cos(z);
+  const double sinZ = std::sin(z);
+
+  double yValue = cosX * vector[1] - sinX * vector[2];
+  double zValue = sinX * vector[1] + cosX * vector[2];
+  double xValue = vector[0];
+
+  const double rotatedX = cosY * xValue + sinY * zValue;
+  zValue = -sinY * xValue + cosY * zValue;
+  xValue = rotatedX;
+
+  return {cosZ * xValue - sinZ * yValue,
+          sinZ * xValue + cosZ * yValue,
+          zValue};
+}
+
+std::array<double, 3>
+InverseRotateVector3(const std::array<double, 3> &vector,
+                     const std::array<double, 3> &rotationDegrees) {
+  constexpr double kPi = 3.14159265358979323846;
+  const double x = -rotationDegrees[0] * kPi / 180.0;
+  const double y = -rotationDegrees[1] * kPi / 180.0;
+  const double z = -rotationDegrees[2] * kPi / 180.0;
+  const double cosX = std::cos(x);
+  const double sinX = std::sin(x);
+  const double cosY = std::cos(y);
+  const double sinY = std::sin(y);
+  const double cosZ = std::cos(z);
+  const double sinZ = std::sin(z);
+
+  double xValue = cosZ * vector[0] + sinZ * vector[1];
+  double yValue = -sinZ * vector[0] + cosZ * vector[1];
+  double zValue = vector[2];
+
+  const double rotatedX = cosY * xValue - sinY * zValue;
+  zValue = sinY * xValue + cosY * zValue;
+  xValue = rotatedX;
+
+  const double rotatedY = cosX * yValue - sinX * zValue;
+  zValue = sinX * yValue + cosX * zValue;
+  yValue = rotatedY;
+  return {xValue, yValue, zValue};
+}
 
 SceneConfig LoadSceneConfig(const std::string &filePath) {
   std::ifstream input(filePath);
@@ -572,13 +639,16 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
     }
 
     scene.objects.reserve(objects.size());
+    std::unordered_set<std::string> objectNames;
     for (std::size_t i = 0; i < objects.size(); ++i) {
       const Json &object = objects[i];
       const std::string prefix = "objects[" + std::to_string(i) + "]";
       if (!object.is_object()) {
         throw std::runtime_error(prefix + " must be a YAML object");
       }
-      const std::string type = object.at("type").get<std::string>();
+      const Json &typeValue = object.at("type");
+      const std::string type =
+          typeValue.is_null() ? "null" : typeValue.get<std::string>();
       ObjectShape shape;
       if (type == "sphere") {
         shape = ObjectShape::Sphere;
@@ -590,14 +660,73 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
         shape = ObjectShape::Cone;
       } else if (type == "step") {
         shape = ObjectShape::Step;
+      } else if (type == "null") {
+        shape = ObjectShape::Null;
       } else {
         throw std::runtime_error(prefix +
-                                 ".type must be sphere, box, tube, cone, or "
-                                 "step");
+                                 ".type must be sphere, box, tube, cone, "
+                                 "step, or null");
       }
 
       const std::string name =
-          object.value("name", type + " " + std::to_string(i + 1));
+          object.value("name", type + "_" + std::to_string(i + 1));
+      if (name.empty()) {
+        throw std::runtime_error(prefix + ".name must not be empty");
+      }
+      const unsigned char first =
+          static_cast<unsigned char>(name.front());
+      if (!std::isalpha(first) && name.front() != '_') {
+        throw std::runtime_error(
+            prefix +
+            ".name must use letters, digits, and underscores (start with a "
+            "letter or underscore)");
+      }
+      for (const char character : name) {
+        const unsigned char byte =
+            static_cast<unsigned char>(character);
+        if (!std::isalnum(byte) && character != '_') {
+          throw std::runtime_error(
+              prefix +
+              ".name must use letters, digits, and underscores (start with a "
+              "letter or underscore)");
+        }
+      }
+      if (!objectNames.insert(name).second) {
+        throw std::runtime_error("object names must be unique: " + name);
+      }
+
+      std::string referenceName;
+      if (object.contains("reference")) {
+        referenceName = object.at("reference").get<std::string>();
+      } else if (object.contains("reference_name")) {
+        referenceName = object.at("reference_name").get<std::string>();
+      }
+      std::array<double, 3> shift{0.0, 0.0, 0.0};
+      if (object.contains("shift")) {
+        shift = ReadVector3(object.at("shift"), prefix + ".shift");
+      } else if (object.contains("offset")) {
+        shift = ReadVector3(object.at("offset"), prefix + ".offset");
+      }
+      std::array<double, 3> rotation{0.0, 0.0, 0.0};
+      if (object.contains("rotation")) {
+        rotation =
+            ReadVector3(object.at("rotation"), prefix + ".rotation");
+      } else if (object.contains("rotate")) {
+        rotation = ReadVector3(object.at("rotate"), prefix + ".rotate");
+      }
+      std::array<double, 3> center =
+          object.contains("center")
+              ? ReadVector3(object.at("center"), prefix + ".center")
+              : std::array<double, 3>{0.0, 0.0, 0.0};
+
+      if (shape == ObjectShape::Null) {
+        scene.objects.push_back(
+            ObjectDescription{name, shape, center, rotation, shift,
+                              referenceName, {0.0, 0.0, 0.0}, 0.0, 0.0,
+                              0.1, 1.0, 0, {}});
+        continue;
+      }
+
       const Json &colorValue = object.at("color");
       if (!colorValue.is_number_integer()) {
         throw std::runtime_error(prefix + ".color must be an integer ROOT "
@@ -609,17 +738,12 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
             prefix + ".color is outside the ROOT color index range");
       }
 
-      ObjectDescription description{name, shape,
-                                    ReadVector3(object.at("center"),
-                                                prefix + ".center"),
-                                    {0.0, 0.0, 0.0},
-                                    0.0,
-                                    0.0,
-                                    0.1,
-                                    ReadFiniteNumber(object.at("refractive_index"),
-                                                     prefix + ".refractive_index"),
-                                    color,
-                                    {}};
+      ObjectDescription description{
+          name, shape, center, rotation, shift, referenceName,
+          {0.0, 0.0, 0.0}, 0.0, 0.0, 0.1,
+          ReadFiniteNumber(object.at("refractive_index"),
+                           prefix + ".refractive_index"),
+          color, {}};
       if (shape == ObjectShape::Sphere || shape == ObjectShape::Tube) {
         description.radius =
             ReadFiniteNumber(object.at("radius"), prefix + ".radius");
@@ -664,6 +788,53 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
         }
       }
       scene.objects.push_back(std::move(description));
+    }
+
+    std::unordered_map<std::string, std::size_t> objectIndices;
+    for (std::size_t i = 0; i < scene.objects.size(); ++i) {
+      objectIndices[scene.objects[i].name] = i;
+    }
+    std::vector<int> resolved(scene.objects.size(), 0);
+    std::function<void(std::size_t)> resolveObject;
+    resolveObject = [&](std::size_t index) {
+      if (resolved[index] == 2) {
+        return;
+      }
+      if (resolved[index] == 1) {
+        throw std::runtime_error(
+            "object reference cycle detected at " + scene.objects[index].name);
+      }
+      resolved[index] = 1;
+      ObjectDescription &object = scene.objects[index];
+      if (!object.referenceName.empty()) {
+        const auto reference = objectIndices.find(object.referenceName);
+        if (reference == objectIndices.end()) {
+          throw std::runtime_error(
+              "object " + object.name + " references unknown object " +
+              object.referenceName);
+        }
+        resolveObject(reference->second);
+        const ObjectDescription &parent = scene.objects[reference->second];
+        std::array<double, 3> localOffset = object.shift;
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          localOffset[axis] += object.center[axis];
+        }
+        const std::array<double, 3> worldOffset =
+            RotateVector3(localOffset, parent.rotation);
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          object.center[axis] = parent.center[axis] + worldOffset[axis];
+          object.rotation[axis] =
+              parent.rotation[axis] + object.rotation[axis];
+        }
+      } else {
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+          object.center[axis] += object.shift[axis];
+        }
+      }
+      resolved[index] = 2;
+    };
+    for (std::size_t i = 0; i < scene.objects.size(); ++i) {
+      resolveObject(i);
     }
 
     if (root.contains("detector") && !root.at("detector").is_null()) {

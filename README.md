@@ -39,15 +39,42 @@ direction. The `optics.worker_count` setting controls the number of tracing
 threads: `0` (the default) uses the available hardware concurrency, and a
 positive value selects an explicit worker count from 1 to 256. The terminal
 shows the percentage and count of source rays completed; all ROOT drawing
-remains on the main thread. Every object has a center, refractive index, and
-ROOT color index. Supported shapes are spheres, axis-aligned boxes, solid
-cylindrical tubes, and conical frustums; tube and cone axes are along Z.
+remains on the main thread. Every optical object has a unique `name`, a
+snake_case-compatible identifier (letters, digits, and underscores, starting
+with a letter or underscore), refractive index, and ROOT color index. Supported shapes are spheres,
+axis-aligned boxes, solid cylindrical tubes, conical frustums, and STEP meshes.
+Tube and cone axes are along Z.
+
+An object can be positioned and oriented relative to another named object:
+
+```yaml
+objects:
+  - type: null
+    name: pivot
+    center: [2, 0, 0]
+    rotation: [0, 0, 90]
+  - type: sphere
+    name: attached_sphere
+    reference: pivot
+    shift: [1, 0, 0]
+    rotation: [0, 0, 10]
+    radius: 0.5
+    refractive_index: 1.5
+    color: 800
+```
+
+The `shift` field (`offset` is an alias) is in the reference object's rotated
+coordinate frame. The child's final rotation is the reference rotation plus its
+own `rotation` (Euler X/Y/Z degrees). A `rotation`/`rotate` field can also be
+used without a reference. `type: null` creates a pure reference object with a
+name, center, and optional rotation; it has no geometry and is not ray-traced.
+Object names must be unique. Unknown references and reference cycles are errors.
 STEP files are tessellated with OpenCASCADE at load time and ray-traced as
 triangles. For example, add this object to the `objects` array:
 
 ```yaml
 type: step
-name: Imported CAD lens
+name: imported_cad_lens
 file: models/lens.step
 center: [0, 0, 0]
 mesh_deflection: 0.1
@@ -93,26 +120,26 @@ detector:
   color: 2
 objects:
   - type: sphere
-    name: Glass sphere
+    name: glass_sphere
     center: [0, 0, 0]
     radius: 3
     refractive_index: 1.5
     color: 800
   - type: box
-    name: Glass block
+    name: glass_block
     center: [5, 0, 0]
     size: [2, 3, 4]
     refractive_index: 1.52
     color: 418
   - type: tube
-    name: Cylindrical lens
+    name: cylindrical_lens
     center: [0, 5, 0]
     radius: 1
     height: 3
     refractive_index: 1.49
     color: 432
   - type: cone
-    name: Tapered lens
+    name: tapered_lens
     center: [-5, 0, 0]
     bottom_radius: 1.5
     top_radius: 0.5

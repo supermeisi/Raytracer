@@ -30,6 +30,9 @@ namespace {
 
 using RaySegment = TracedRaySegment;
 
+TVector3 TransformObjectPoint(const ObjectDescription &object,
+                              const std::array<double, 3> &localPoint);
+
 struct SceneBounds {
   TVector3 minimum{std::numeric_limits<double>::infinity(),
                    std::numeric_limits<double>::infinity(),
@@ -48,11 +51,14 @@ struct SceneBounds {
   }
 
   void IncludeObject(const ObjectDescription &object) {
+    if (object.shape == ObjectShape::Null) {
+      return;
+    }
     const TVector3 center(object.center[0], object.center[1], object.center[2]);
     if (object.shape == ObjectShape::Step) {
       for (const MeshTriangle &triangle : object.triangles) {
         for (const auto *vertex : {&triangle.a, &triangle.b, &triangle.c}) {
-          Include(center + TVector3((*vertex)[0], (*vertex)[1], (*vertex)[2]));
+          Include(TransformObjectPoint(object, *vertex));
         }
       }
       return;
@@ -79,6 +85,15 @@ struct SceneBounds {
 
 TVector3 ToVector3(const std::array<double, 3> &vector) {
   return TVector3(vector[0], vector[1], vector[2]);
+}
+
+TVector3 TransformObjectPoint(const ObjectDescription &object,
+                              const std::array<double, 3> &localPoint) {
+  const std::array<double, 3> worldPoint =
+      RotateVector3(localPoint, object.rotation);
+  return TVector3(worldPoint[0] + object.center[0],
+                  worldPoint[1] + object.center[1],
+                  worldPoint[2] + object.center[2]);
 }
 
 void DrawDetectorPlane(const PlaneDetectorDescription &detector,
@@ -186,6 +201,9 @@ void DrawSphereWireframe(const TVector3 &center, double radius, Color_t color) {
 }
 
 void DrawOpticalObject(const ObjectDescription &object) {
+  if (object.shape == ObjectShape::Null) {
+    return;
+  }
   const TVector3 center = ToVector3(object.center);
   if (object.shape == ObjectShape::Sphere) {
     DrawSphereWireframe(center, object.radius, object.color);
@@ -195,10 +213,9 @@ void DrawOpticalObject(const ObjectDescription &object) {
       const std::array<std::array<double, 3>, 4> vertices{
           triangle.a, triangle.b, triangle.c, triangle.a};
       for (int vertex = 0; vertex < 4; ++vertex) {
-        line->SetPoint(vertex,
-                       center.X() + vertices[vertex][0],
-                       center.Y() + vertices[vertex][1],
-                       center.Z() + vertices[vertex][2]);
+        const TVector3 point =
+            TransformObjectPoint(object, vertices[vertex]);
+        line->SetPoint(vertex, point.X(), point.Y(), point.Z());
       }
       line->SetLineColor(object.color);
       line->SetLineStyle(2);
@@ -209,10 +226,11 @@ void DrawOpticalObject(const ObjectDescription &object) {
                         object.size[2] * 0.5);
     TVector3 corners[8];
     for (int corner = 0; corner < 8; ++corner) {
-      corners[corner] =
-          center + TVector3((corner & 1) ? half.X() : -half.X(),
-                            (corner & 2) ? half.Y() : -half.Y(),
-                            (corner & 4) ? half.Z() : -half.Z());
+      corners[corner] = TransformObjectPoint(
+          object,
+          {(corner & 1) ? half.X() : -half.X(),
+           (corner & 2) ? half.Y() : -half.Y(),
+           (corner & 4) ? half.Z() : -half.Z()});
     }
     constexpr int edges[][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7},
                                 {0, 2}, {1, 3}, {4, 6}, {5, 7},
@@ -229,20 +247,37 @@ void DrawOpticalObject(const ObjectDescription &object) {
     }
   } else {
     const double halfHeight = object.size[2] * 0.5;
-    const TVector3 bottom(center.X(), center.Y(), center.Z() - halfHeight);
-    const TVector3 top(center.X(), center.Y(), center.Z() + halfHeight);
     const double topRadius =
         object.shape == ObjectShape::Tube ? object.radius : object.topRadius;
-    DrawCircle(bottom, object.radius, object.color, true);
-    DrawCircle(top, topRadius, object.color, true);
+    for (double side : {-1.0, 1.0}) {
+      const double radius = side < 0.0 ? object.radius : topRadius;
+      const double z = side * halfHeight;
+      TPolyLine3D *circle = new TPolyLine3D(49);
+      for (int i = 0; i <= 48; ++i) {
+        const double angle = 2.0 * TMath::Pi() * i / 48.0;
+        const TVector3 point =
+            TransformObjectPoint(object, {radius * std::cos(angle),
+                                          radius * std::sin(angle), z});
+        circle->SetPoint(i, point.X(), point.Y(), point.Z());
+      }
+      circle->SetLineColor(object.color);
+      circle->SetLineStyle(2);
+      circle->Draw("same");
+    }
     constexpr int kMeridians = 12;
     for (int i = 0; i < kMeridians; ++i) {
       const double angle = 2.0 * TMath::Pi() * i / kMeridians;
       TPolyLine3D *line = new TPolyLine3D(2);
-      line->SetPoint(0, bottom.X() + object.radius * std::cos(angle),
-                     bottom.Y() + object.radius * std::sin(angle), bottom.Z());
-      line->SetPoint(1, top.X() + topRadius * std::cos(angle),
-                     top.Y() + topRadius * std::sin(angle), top.Z());
+      const TVector3 bottom = TransformObjectPoint(
+          object,
+          {object.radius * std::cos(angle),
+           object.radius * std::sin(angle), -halfHeight});
+      const TVector3 top = TransformObjectPoint(
+          object,
+          {topRadius * std::cos(angle),
+           topRadius * std::sin(angle), halfHeight});
+      line->SetPoint(0, bottom.X(), bottom.Y(), bottom.Z());
+      line->SetPoint(1, top.X(), top.Y(), top.Z());
       line->SetLineColor(object.color);
       line->SetLineStyle(2);
       line->Draw("same");

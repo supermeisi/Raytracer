@@ -123,8 +123,8 @@ int main() {
 
     const SceneConfig example =
         LoadSceneConfig(std::string(RAYTRACER_SOURCE_DIR) + "/scene.yaml");
-    Require(example.objects.size() == 6,
-            "example scene should load all six optical objects");
+    Require(example.objects.size() == 7,
+            "example scene should load all optical objects and the null pivot");
     Require(example.objects.back().shape == ObjectShape::Step &&
                 !example.objects.back().triangles.empty(),
             "example scene should import its STEP demonstration model");
@@ -134,12 +134,15 @@ int main() {
     Require(buildExample.objects.back().shape == ObjectShape::Step &&
                 !buildExample.objects.back().triangles.empty(),
             "build scene should resolve the copied STEP model");
-    Require(example.objects[1].name == "Second glass sphere",
+    Require(example.objects[1].name == "second_glass_sphere",
             "object names should be loaded");
     Require(example.objects[1].center[0] == 4.5,
             "object centers should be loaded");
     Require(example.objects[1].refractiveIndex == 1.33,
             "object refractive indices should be loaded");
+    Require(example.objects[4].name == "tapered_lens_pivot" &&
+                example.objects[5].referenceName == "tapered_lens_pivot",
+            "object names with spaces should be preserved and resolved");
     Require(example.objects[0].shape == ObjectShape::Sphere &&
                 example.objects[0].radius == 3.0,
             "sphere shape should be loaded");
@@ -169,7 +172,7 @@ optics:
   max_boundary_interactions: 8
 objects:
   - type: sphere
-    name: YAML block sphere
+    name: yaml_block_sphere
     center: [0, 0, 0]
     radius: 1
     refractive_index: 1.5
@@ -178,7 +181,7 @@ objects:
     const SceneConfig yamlBlock =
         LoadSceneConfig(yamlBlockScene.Path().string());
     Require(yamlBlock.objects.size() == 1 &&
-                yamlBlock.objects[0].name == "YAML block sphere",
+                yamlBlock.objects[0].name == "yaml_block_sphere",
             "block-style YAML mappings and sequences should load");
 
     TemporaryScene yamlInlineListScene(R"yaml(
@@ -191,13 +194,89 @@ path_length: 10
 optics:
   minimum_branch_intensity: 0.01
   max_boundary_interactions: 8
-objects: [{type: sphere, name: Inline YAML sphere, center: [0, 0, 0], radius: 1, refractive_index: 1.5, color: 800}]
+objects: [{type: sphere, name: inline_yaml_sphere, center: [0, 0, 0], radius: 1, refractive_index: 1.5, color: 800}]
 )yaml");
     const SceneConfig yamlInlineList =
         LoadSceneConfig(yamlInlineListScene.Path().string());
     Require(yamlInlineList.objects.size() == 1 &&
-                yamlInlineList.objects[0].name == "Inline YAML sphere",
+                yamlInlineList.objects[0].name == "inline_yaml_sphere",
             "inline YAML lists and mappings should load");
+
+    TemporaryScene referenceScene(R"yaml(
+source:
+  position: [0, 0, -5]
+  direction: [0, 0, 1]
+  ray_count: 1
+  opening_angle_degrees: 0
+path_length: 10
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+objects:
+  - type: null
+    name: pivot
+    center: [2, 0, 0]
+    rotation: [0, 0, 90]
+  - type: sphere
+    name: referenced_sphere
+    reference: pivot
+    shift: [1, 0, 0]
+    radius: 0.5
+    refractive_index: 1.5
+    color: 800
+)yaml");
+    const SceneConfig referenced =
+        LoadSceneConfig(referenceScene.Path().string());
+    Require(referenced.objects.size() == 2 &&
+                referenced.objects[0].shape == ObjectShape::Null &&
+                std::abs(referenced.objects[1].center[0] - 2.0) < 1e-12 &&
+                std::abs(referenced.objects[1].center[1] - 1.0) < 1e-12 &&
+                std::abs(referenced.objects[1].rotation[2] - 90.0) < 1e-12,
+            "null references should shift and rotate child objects");
+    Require(FailsToLoad(R"yaml(
+source:
+  position: [0, 0, -5]
+  direction: [0, 0, 1]
+  ray_count: 1
+  opening_angle_degrees: 0
+path_length: 10
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+objects:
+  - type: sphere
+    name: Glass sphere
+    center: [0, 0, 0]
+    radius: 1
+    refractive_index: 1.5
+    color: 800
+)yaml"),
+            "object names with spaces should be rejected");
+    Require(FailsToLoad(R"yaml(
+source:
+  position: [0, 0, -5]
+  direction: [0, 0, 1]
+  ray_count: 1
+  opening_angle_degrees: 0
+path_length: 10
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+objects:
+  - type: sphere
+    name: duplicate
+    center: [-2, 0, 0]
+    radius: 1
+    refractive_index: 1.5
+    color: 800
+  - type: sphere
+    name: duplicate
+    center: [2, 0, 0]
+    radius: 1
+    refractive_index: 1.5
+    color: 800
+)yaml"),
+            "duplicate object names should be rejected");
 
     PlaneDetectorHistogram detector(*example.detector);
     const auto detectorHit =

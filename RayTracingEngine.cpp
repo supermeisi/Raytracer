@@ -54,13 +54,19 @@ struct RayState {
 
 bool IntersectObject(const ObjectDescription &object, const Vector &origin,
                      const Vector &direction, double &distance, Vector &normal) {
-  const Vector localOrigin = Subtract(origin, object.center);
+  if (object.shape == ObjectShape::Null) {
+    return false;
+  }
+  const Vector localOrigin =
+      InverseRotateVector3(Subtract(origin, object.center), object.rotation);
+  const Vector localDirection =
+      InverseRotateVector3(direction, object.rotation);
   double nearest = std::numeric_limits<double>::infinity();
   Vector nearestNormal{};
   auto consider = [&](double candidate, const Vector &candidateNormal) {
     if (candidate > kSurfaceEpsilon && candidate < nearest) {
       nearest = candidate;
-      nearestNormal = Unit(candidateNormal);
+      nearestNormal = Unit(RotateVector3(candidateNormal, object.rotation));
     }
   };
 
@@ -71,14 +77,14 @@ bool IntersectObject(const ObjectDescription &object, const Vector &origin,
     Vector farNormal{};
     for (std::size_t axis = 0; axis < 3; ++axis) {
       const double halfSize = object.size[axis] * 0.5;
-      if (std::abs(direction[axis]) <= 1e-14) {
+      if (std::abs(localDirection[axis]) <= 1e-14) {
         if (localOrigin[axis] < -halfSize || localOrigin[axis] > halfSize) {
           return false;
         }
         continue;
       }
-      double first = (-halfSize - localOrigin[axis]) / direction[axis];
-      double second = (halfSize - localOrigin[axis]) / direction[axis];
+      double first = (-halfSize - localOrigin[axis]) / localDirection[axis];
+      double second = (halfSize - localOrigin[axis]) / localDirection[axis];
       Vector firstNormal{};
       Vector secondNormal{};
       firstNormal[axis] = -1.0;
@@ -105,7 +111,7 @@ bool IntersectObject(const ObjectDescription &object, const Vector &origin,
       consider(farDistance, farNormal);
     }
   } else if (object.shape == ObjectShape::Sphere) {
-    const double halfB = Dot(localOrigin, direction);
+    const double halfB = Dot(localOrigin, localDirection);
     const double c = Dot(localOrigin, localOrigin) -
                      object.radius * object.radius;
     const double discriminant = halfB * halfB - c;
@@ -120,26 +126,25 @@ bool IntersectObject(const ObjectDescription &object, const Vector &origin,
     if (candidate <= kSurfaceEpsilon) {
       return false;
     }
-    const Vector hit = Add(localOrigin, Scale(direction, candidate));
+    const Vector hit = Add(localOrigin, Scale(localDirection, candidate));
     consider(candidate, Scale(hit, 1.0 / object.radius));
   } else if (object.shape == ObjectShape::Step) {
     for (const MeshTriangle &triangle : object.triangles) {
-      const Vector vertexA = Add(object.center, triangle.a);
       const Vector edge1 = Subtract(triangle.b, triangle.a);
       const Vector edge2 = Subtract(triangle.c, triangle.a);
-      const Vector p = Cross(direction, edge2);
+      const Vector p = Cross(localDirection, edge2);
       const double determinant = Dot(edge1, p);
       if (std::abs(determinant) <= 1e-12) {
         continue;
       }
       const double inverseDeterminant = 1.0 / determinant;
-      const Vector fromVertex = Subtract(origin, vertexA);
+      const Vector fromVertex = Subtract(localOrigin, triangle.a);
       const double u = Dot(fromVertex, p) * inverseDeterminant;
       if (u < 0.0 || u > 1.0) {
         continue;
       }
       const Vector q = Cross(fromVertex, edge1);
-      const double v = Dot(direction, q) * inverseDeterminant;
+      const double v = Dot(localDirection, q) * inverseDeterminant;
       if (v < 0.0 || u + v > 1.0) {
         continue;
       }
@@ -157,22 +162,23 @@ bool IntersectObject(const ObjectDescription &object, const Vector &origin,
         isTube ? 0.0 : (object.topRadius - object.radius) / object.size[2];
     const double intercept = isTube ? object.radius
                                     : object.radius + slope * halfHeight;
-    const double radialA = direction[0] * direction[0] +
-                           direction[1] * direction[1];
-    const double radialB = 2.0 * (localOrigin[0] * direction[0] +
-                                  localOrigin[1] * direction[1]);
+    const double radialA = localDirection[0] * localDirection[0] +
+                           localDirection[1] * localDirection[1];
+    const double radialB = 2.0 * (localOrigin[0] * localDirection[0] +
+                                  localOrigin[1] * localDirection[1]);
     const double radialC = localOrigin[0] * localOrigin[0] +
                            localOrigin[1] * localOrigin[1];
-    const double a = radialA - slope * slope * direction[2] * direction[2];
+    const double a =
+        radialA - slope * slope * localDirection[2] * localDirection[2];
     const double b = radialB -
-                     2.0 * slope * direction[2] *
+                     2.0 * slope * localDirection[2] *
                          (slope * localOrigin[2] + intercept);
     const double c =
         radialC - std::pow(slope * localOrigin[2] + intercept, 2.0);
     if (std::abs(a) <= 1e-14) {
       if (std::abs(b) > 1e-14) {
         const double t = -c / b;
-        const Vector hit = Add(localOrigin, Scale(direction, t));
+        const Vector hit = Add(localOrigin, Scale(localDirection, t));
         if (hit[2] >= -halfHeight - kSurfaceEpsilon &&
             hit[2] <= halfHeight + kSurfaceEpsilon) {
           const double radius = slope * hit[2] + intercept;
@@ -190,7 +196,7 @@ bool IntersectObject(const ObjectDescription &object, const Vector &origin,
         const double root = std::sqrt(discriminant);
         for (double t : {(-b - root) / (2.0 * a),
                          (-b + root) / (2.0 * a)}) {
-          const Vector hit = Add(localOrigin, Scale(direction, t));
+          const Vector hit = Add(localOrigin, Scale(localDirection, t));
           if (hit[2] >= -halfHeight - kSurfaceEpsilon &&
               hit[2] <= halfHeight + kSurfaceEpsilon) {
             const double radius = slope * hit[2] + intercept;
@@ -206,13 +212,13 @@ bool IntersectObject(const ObjectDescription &object, const Vector &origin,
     }
 
     for (int side : {-1, 1}) {
-      if (std::abs(direction[2]) <= 1e-14) {
+      if (std::abs(localDirection[2]) <= 1e-14) {
         continue;
       }
       const double z = side * halfHeight;
-      const double t = (z - localOrigin[2]) / direction[2];
-      const double x = localOrigin[0] + t * direction[0];
-      const double y = localOrigin[1] + t * direction[1];
+      const double t = (z - localOrigin[2]) / localDirection[2];
+      const double x = localOrigin[0] + t * localDirection[0];
+      const double y = localOrigin[1] + t * localDirection[1];
       const double radius = side < 0 ? object.radius
                                      : (isTube ? object.radius
                                                : object.topRadius);
