@@ -50,7 +50,7 @@ target_link_libraries(raytracer PRIVATE
   ${STEP_GEOMETRY_LIBRARIES}
 )
 
-configure_file(scene.json scene.json COPYONLY)
+configure_file(scene.yaml scene.yaml COPYONLY)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/models")
 configure_file(
   models/demo_step_block.step

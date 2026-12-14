@@ -31,7 +31,7 @@ public:
     const auto now =
         std::chrono::steady_clock::now().time_since_epoch().count();
     path_ = std::filesystem::temp_directory_path() /
-            ("raytracer-scene-" + std::to_string(now) + ".json");
+            ("raytracer-scene-" + std::to_string(now) + ".yaml");
     std::ofstream output(path_);
     output << contents;
     if (!output) {
@@ -122,7 +122,7 @@ int main() {
         "total internal reflection should reflect about the surface normal");
 
     const SceneConfig example =
-        LoadSceneConfig(std::string(RAYTRACER_SOURCE_DIR) + "/scene.json");
+        LoadSceneConfig(std::string(RAYTRACER_SOURCE_DIR) + "/scene.yaml");
     Require(example.objects.size() == 6,
             "example scene should load all six optical objects");
     Require(example.objects.back().shape == ObjectShape::Step &&
@@ -130,7 +130,7 @@ int main() {
             "example scene should import its STEP demonstration model");
     const SceneConfig buildExample =
         LoadSceneConfig(std::string(RAYTRACER_SOURCE_DIR) +
-                        "/build/scene.json");
+                        "/build/scene.yaml");
     Require(buildExample.objects.back().shape == ObjectShape::Step &&
                 !buildExample.objects.back().triangles.empty(),
             "build scene should resolve the copied STEP model");
@@ -156,6 +156,48 @@ int main() {
             "example scene should configure a plane detector");
     Require(example.detector->binsX == 100 && example.detector->binsY == 100,
             "detector histogram dimensions should be loaded");
+
+    TemporaryScene yamlBlockScene(R"yaml(
+source:
+  position: [0, 0, -5]
+  direction: [0, 0, 1]
+  ray_count: 1
+  opening_angle_degrees: 0
+path_length: 10
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+objects:
+  - type: sphere
+    name: YAML block sphere
+    center: [0, 0, 0]
+    radius: 1
+    refractive_index: 1.5
+    color: 800
+)yaml");
+    const SceneConfig yamlBlock =
+        LoadSceneConfig(yamlBlockScene.Path().string());
+    Require(yamlBlock.objects.size() == 1 &&
+                yamlBlock.objects[0].name == "YAML block sphere",
+            "block-style YAML mappings and sequences should load");
+
+    TemporaryScene yamlInlineListScene(R"yaml(
+source:
+  position: [0, 0, -5]
+  direction: [0, 0, 1]
+  ray_count: 1
+  opening_angle_degrees: 0
+path_length: 10
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+objects: [{type: sphere, name: Inline YAML sphere, center: [0, 0, 0], radius: 1, refractive_index: 1.5, color: 800}]
+)yaml");
+    const SceneConfig yamlInlineList =
+        LoadSceneConfig(yamlInlineListScene.Path().string());
+    Require(yamlInlineList.objects.size() == 1 &&
+                yamlInlineList.objects[0].name == "Inline YAML sphere",
+            "inline YAML lists and mappings should load");
 
     PlaneDetectorHistogram detector(*example.detector);
     const auto detectorHit =

@@ -8,13 +8,310 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include <utility>
 
 namespace {
 
 using Json = nlohmann::json;
+
+struct YamlLine {
+  std::size_t indent;
+  std::string text;
+};
+
+std::string Trim(const std::string &value) {
+  const std::size_t first = value.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) {
+    return {};
+  }
+  const std::size_t last = value.find_last_not_of(" \t\r\n");
+  return value.substr(first, last - first + 1);
+}
+
+std::string StripYamlComment(const std::string &line) {
+  bool quoted = false;
+  char quote = '\0';
+  for (std::size_t i = 0; i < line.size(); ++i) {
+    if ((line[i] == '"' || line[i] == '\'') &&
+        (i == 0 || line[i - 1] != '\\')) {
+      if (!quoted) {
+        quoted = true;
+        quote = line[i];
+      } else if (line[i] == quote) {
+        quoted = false;
+      }
+    } else if (!quoted && line[i] == '#' &&
+               (i == 0 || std::isspace(static_cast<unsigned char>(line[i - 1])))) {
+      return line.substr(0, i);
+    }
+  }
+  return line;
+}
+
+std::vector<std::string> SplitYamlFlow(const std::string &value) {
+  std::vector<std::string> parts;
+  std::string part;
+  int bracketDepth = 0;
+  bool quoted = false;
+  char quote = '\0';
+  for (char character : value) {
+    if ((character == '"' || character == '\'') && !quoted) {
+      quoted = true;
+      quote = character;
+    } else if (quoted && character == quote) {
+      quoted = false;
+    } else if (!quoted && (character == '[' || character == '{')) {
+      ++bracketDepth;
+    } else if (!quoted && (character == ']' || character == '}')) {
+      --bracketDepth;
+    } else if (!quoted && character == ',' && bracketDepth == 0) {
+      parts.push_back(Trim(part));
+      part.clear();
+      continue;
+    }
+    part.push_back(character);
+  }
+  if (!part.empty()) {
+    parts.push_back(Trim(part));
+  }
+  return parts;
+}
+
+std::size_t FindYamlColon(const std::string &value) {
+  int bracketDepth = 0;
+  bool quoted = false;
+  char quote = '\0';
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    const char character = value[i];
+    if ((character == '"' || character == '\'') && !quoted) {
+      quoted = true;
+      quote = character;
+    } else if (quoted && character == quote) {
+      quoted = false;
+    } else if (!quoted && (character == '[' || character == '{')) {
+      ++bracketDepth;
+    } else if (!quoted && (character == ']' || character == '}')) {
+      --bracketDepth;
+    } else if (!quoted && bracketDepth == 0 && character == ':') {
+      return i;
+    }
+  }
+  return std::string::npos;
+}
+
+Json ParseYamlScalar(const std::string &rawValue,
+                     const std::string &context) {
+  const std::string value = Trim(rawValue);
+  if (value.empty() || value == "null" || value == "~") {
+    return nullptr;
+  }
+  if (value == "true" || value == "True" || value == "TRUE") {
+    return true;
+  }
+  if (value == "false" || value == "False" || value == "FALSE") {
+    return false;
+  }
+  if (value.size() >= 2 &&
+      ((value.front() == '"' && value.back() == '"') ||
+       (value.front() == '\'' && value.back() == '\''))) {
+    std::string text = value.substr(1, value.size() - 2);
+    if (value.front() == '"') {
+      try {
+        return Json::parse(value).get<std::string>();
+      } catch (const Json::exception &) {
+      }
+    } else {
+      std::size_t position = 0;
+      while ((position = text.find("''", position)) != std::string::npos) {
+        text.replace(position, 2, "'");
+        position += 1;
+      }
+    }
+    return text;
+  }
+  if (value.front() == '[') {
+    try {
+      return Json::parse(value);
+    } catch (const Json::exception &) {
+      if (value.back() != ']') {
+        throw std::runtime_error("invalid YAML array in " + context);
+      }
+      Json array = Json::array();
+      const std::string inner = value.substr(1, value.size() - 2);
+      for (const std::string &part : SplitYamlFlow(inner)) {
+        if (!part.empty()) {
+          array.push_back(ParseYamlScalar(part, context));
+        }
+      }
+      return array;
+    }
+  }
+  if (value.front() == '{') {
+    try {
+      return Json::parse(value);
+    } catch (const Json::exception &) {
+      if (value.back() != '}') {
+        throw std::runtime_error("invalid YAML inline mapping in " + context);
+      }
+      Json object = Json::object();
+      const std::string inner = value.substr(1, value.size() - 2);
+      for (const std::string &part : SplitYamlFlow(inner)) {
+        if (part.empty()) {
+          continue;
+        }
+        const std::size_t colon = FindYamlColon(part);
+        if (colon == std::string::npos) {
+          throw std::runtime_error("invalid YAML inline mapping in " + context);
+        }
+        const std::string key = Trim(part.substr(0, colon));
+        const std::string rest = Trim(part.substr(colon + 1));
+        if (rest.empty()) {
+          object[key] = nullptr;
+        } else {
+          object[key] = ParseYamlScalar(rest, context);
+        }
+      }
+      return object;
+    }
+  }
+  try {
+    std::size_t consumed = 0;
+    const double number = std::stod(value, &consumed);
+    if (consumed == value.size() && std::isfinite(number)) {
+      if (value.find('.') == std::string::npos &&
+          value.find('e') == std::string::npos &&
+          value.find('E') == std::string::npos) {
+        try {
+          return Json::parse(value);
+        } catch (const Json::exception &) {
+        }
+      }
+      return number;
+    }
+  } catch (const std::exception &) {
+  }
+  return value;
+}
+
+Json ParseYamlBlock(const std::vector<YamlLine> &lines, std::size_t &index,
+                    std::size_t indent, const std::string &context);
+
+Json ParseYamlBlock(const std::vector<YamlLine> &lines, std::size_t &index,
+                    std::size_t indent, const std::string &context) {
+  if (index >= lines.size()) {
+    return Json::object();
+  }
+
+  const bool sequence = lines[index].indent == indent &&
+                        lines[index].text.rfind("- ", 0) == 0;
+  if (sequence) {
+    Json array = Json::array();
+    while (index < lines.size() && lines[index].indent == indent &&
+           lines[index].text.rfind("- ", 0) == 0) {
+      const std::string item = Trim(lines[index].text.substr(2));
+      ++index;
+      if (item.empty()) {
+        array.push_back(ParseYamlBlock(lines, index,
+                                       index < lines.size()
+                                           ? lines[index].indent
+                                           : indent + 1,
+                                       context));
+      } else {
+        const std::size_t colon = FindYamlColon(item);
+        if (colon != std::string::npos) {
+          Json object = Json::object();
+          const std::string key = Trim(item.substr(0, colon));
+          const std::string rest = Trim(item.substr(colon + 1));
+          if (rest.empty()) {
+            if (index < lines.size() && lines[index].indent > indent) {
+              std::size_t nestedIndent = lines[index].indent;
+              object[key] =
+                  ParseYamlBlock(lines, index, nestedIndent, context);
+            } else {
+              object[key] = nullptr;
+            }
+          } else {
+            object[key] = ParseYamlScalar(rest, context);
+          }
+          if (index < lines.size() && lines[index].indent > indent) {
+            Json continuation =
+                ParseYamlBlock(lines, index, lines[index].indent, context);
+            if (continuation.is_object()) {
+              for (auto entry = continuation.begin();
+                   entry != continuation.end(); ++entry) {
+                object[entry.key()] = entry.value();
+              }
+            }
+          }
+          array.push_back(std::move(object));
+        } else {
+          array.push_back(ParseYamlScalar(item, context));
+        }
+      }
+    }
+    return array;
+  }
+
+  Json object = Json::object();
+  while (index < lines.size() && lines[index].indent == indent &&
+         lines[index].text.rfind("- ", 0) != 0) {
+    const std::size_t colon = FindYamlColon(lines[index].text);
+    if (colon == std::string::npos) {
+      throw std::runtime_error("invalid YAML mapping in " + context);
+    }
+    const std::string key = Trim(lines[index].text.substr(0, colon));
+    const std::string rest = Trim(lines[index].text.substr(colon + 1));
+    ++index;
+    if (rest.empty()) {
+      if (index < lines.size() && lines[index].indent > indent) {
+        object[key] =
+            ParseYamlBlock(lines, index, lines[index].indent, context);
+      } else {
+        object[key] = nullptr;
+      }
+    } else {
+      object[key] = ParseYamlScalar(rest, context);
+    }
+  }
+  return object;
+}
+
+Json ParseYaml(const std::string &contents, const std::string &filePath) {
+  std::vector<YamlLine> lines;
+  std::istringstream input(contents);
+  std::string line;
+  while (std::getline(input, line)) {
+    line = StripYamlComment(line);
+    if (Trim(line).empty()) {
+      continue;
+    }
+    std::size_t indent = 0;
+    while (indent < line.size() &&
+           (line[indent] == ' ')) {
+      ++indent;
+    }
+    if (indent == line.size()) {
+      continue;
+    }
+    if (indent % 2 != 0) {
+      throw std::runtime_error("invalid YAML indentation in " + filePath);
+    }
+    std::string text = Trim(line);
+    if (text == "---" || text == "...") {
+      continue;
+    }
+    lines.push_back({indent, text});
+  }
+  if (lines.empty()) {
+    throw std::runtime_error("scene YAML is empty in " + filePath);
+  }
+  std::size_t index = 0;
+  return ParseYamlBlock(lines, index, lines.front().indent, filePath);
+}
 
 double ReadFiniteNumber(const Json &value, const std::string &description) {
   if (!value.is_number()) {
@@ -208,26 +505,32 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
     throw std::runtime_error("cannot open scene file: " + filePath);
   }
 
+  std::string contents((std::istreambuf_iterator<char>(input)),
+                        std::istreambuf_iterator<char>());
   Json root;
   try {
-    input >> root;
-  } catch (const Json::exception &error) {
-    throw std::runtime_error("invalid JSON in " + filePath + ": " +
-                             error.what());
+    root = Json::parse(contents);
+  } catch (const Json::exception &) {
+    try {
+      root = ParseYaml(contents, filePath);
+    } catch (const std::exception &error) {
+      throw std::runtime_error("invalid YAML in " + filePath + ": " +
+                               error.what());
+    }
   }
 
   if (!root.is_object()) {
-    throw std::runtime_error("scene root must be a JSON object");
+    throw std::runtime_error("scene root must be a YAML object");
   }
 
   try {
     const Json &source = root.at("source");
     const Json &optics = root.at("optics");
     if (!source.is_object()) {
-      throw std::runtime_error("source must be a JSON object");
+      throw std::runtime_error("source must be a YAML object");
     }
     if (!optics.is_object()) {
-      throw std::runtime_error("optics must be a JSON object");
+      throw std::runtime_error("optics must be a YAML object");
     }
     const Json &rayCount = source.at("ray_count");
     if (!rayCount.is_number_integer()) {
@@ -262,7 +565,7 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
 
     const Json &objects = root.at("objects");
     if (!objects.is_array()) {
-      throw std::runtime_error("objects must be a JSON array");
+      throw std::runtime_error("objects must be a YAML array");
     }
     if (objects.size() > 256) {
       throw std::runtime_error("objects may contain at most 256 optical objects");
@@ -273,7 +576,7 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
       const Json &object = objects[i];
       const std::string prefix = "objects[" + std::to_string(i) + "]";
       if (!object.is_object()) {
-        throw std::runtime_error(prefix + " must be a JSON object");
+        throw std::runtime_error(prefix + " must be a YAML object");
       }
       const std::string type = object.at("type").get<std::string>();
       ObjectShape shape;
@@ -366,7 +669,7 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
     if (root.contains("detector") && !root.at("detector").is_null()) {
       const Json &detector = root.at("detector");
       if (!detector.is_object()) {
-        throw std::runtime_error("detector must be a JSON object or null");
+        throw std::runtime_error("detector must be a YAML object or null");
       }
       const Json &binsX = detector.at("bins_x");
       const Json &binsY = detector.at("bins_y");

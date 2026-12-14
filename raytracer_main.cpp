@@ -9,13 +9,13 @@ void raytracer(const SceneConfig &scene);
 
 int main(int argc, char **argv) {
   if (argc > 2) {
-    std::cerr << "Usage: " << argv[0] << " [scene.json]\n";
+    std::cerr << "Usage: " << argv[0] << " [scene.yaml]\n";
     return 2;
   }
 
   try {
     const SceneConfig scene =
-        LoadSceneConfig(argc == 2 ? argv[1] : "scene.json");
+        LoadSceneConfig(argc == 2 ? argv[1] : "scene.yaml");
     int rootArgc = 1;
     char *rootArgv[] = {argv[0], nullptr};
     TApplication application("raytracer", &rootArgc, rootArgv);

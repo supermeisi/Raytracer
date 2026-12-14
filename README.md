@@ -17,19 +17,19 @@ cmake --build build
 
 If ROOT's `ROOTConfig.cmake` is already in CMake's package search path, omit
 `-DCMAKE_PREFIX_PATH`. Alternatively, set `ROOT_DIR` to the directory
-containing `ROOTConfig.cmake`. The JSON parser dependency is nlohmann-json (for example, install
-`nlohmann-json3-dev` on Debian or Ubuntu). STEP imports require OpenCASCADE
+containing `ROOTConfig.cmake`. Scene descriptions use YAML (JSON-compatible flow
+syntax is also accepted). STEP imports require OpenCASCADE
 development libraries (for example, `libocct-data-exchange-dev` on Debian or
 Ubuntu) in addition to ROOT.
 
-The default [scene.json](./scene.json) is loaded when no argument is given.
+The default [scene.yaml](./scene.yaml) is loaded when no argument is given.
 Pass another scene description to load it instead:
 
 ```sh
-./build/raytracer path/to/scene.json
+./build/raytracer path/to/scene.yaml
 ```
 
-The JSON scene format configures the source position and beam, path length,
+The YAML scene format configures the source position and beam, path length,
 Fresnel branching controls, an optional finite plane detector, and an array of
 non-overlapping optical objects. The source's `ray_count` sets the exact number of
 rays, `direction` aims the center ray, and `opening_angle_degrees` sets the full
@@ -45,19 +45,17 @@ cylindrical tubes, and conical frustums; tube and cone axes are along Z.
 STEP files are tessellated with OpenCASCADE at load time and ray-traced as
 triangles. For example, add this object to the `objects` array:
 
-```json
-{
-  "type": "step",
-  "name": "Imported CAD lens",
-  "file": "models/lens.step",
-  "center": [0, 0, 0],
-  "mesh_deflection": 0.1,
-  "refractive_index": 1.5,
-  "color": 800
-}
+```yaml
+type: step
+name: Imported CAD lens
+file: models/lens.step
+center: [0, 0, 0]
+mesh_deflection: 0.1
+refractive_index: 1.5
+color: 800
 ```
 
-The STEP `file` path is resolved relative to the JSON scene file.
+The STEP `file` path is resolved relative to the YAML scene file.
 `mesh_deflection` is the maximum linear tessellation deflection in the same
 length units as the STEP model, defaulting to `0.1`. The `center` field is a
 translation applied to the imported STEP coordinates. Imported CAD surfaces
@@ -72,72 +70,58 @@ normal. Rays hitting the detector are absorbed and their branch intensities
 are accumulated in the corresponding 2D histogram bin. Its outline appears in
 the 3D scene, with the ROOT `COLZ` histogram in a second canvas.
 
-```json
-{
-  "source": {
-    "position": [0, 0, -8],
-    "direction": [0, 0, 1],
-    "ray_count": 49,
-    "opening_angle_degrees": 60
-  },
-  "path_length": 20,
-  "optics": {
-    "minimum_branch_intensity": 0.01,
-    "max_boundary_interactions": 8,
-    "worker_count": 0
-  },
-  "detector": {
-    "name": "Exit plane detector",
-    "center": [0, 0, 8],
-    "normal": [0, 0, -1],
-    "u_axis": [1, 0, 0],
-    "width": 20,
-    "height": 20,
-    "bins_x": 100,
-    "bins_y": 100,
-    "color": 2
-  },
-  "objects": [
-    {
-      "type": "sphere",
-      "name": "Glass sphere",
-      "center": [0, 0, 0],
-      "radius": 3,
-      "refractive_index": 1.5,
-      "color": 800
-    },
-    {
-      "type": "box",
-      "name": "Glass block",
-      "center": [5, 0, 0],
-      "size": [2, 3, 4],
-      "refractive_index": 1.52,
-      "color": 418
-    },
-    {
-      "type": "tube",
-      "name": "Cylindrical lens",
-      "center": [0, 5, 0],
-      "radius": 1,
-      "height": 3,
-      "refractive_index": 1.49,
-      "color": 432
-    },
-    {
-      "type": "cone",
-      "name": "Tapered lens",
-      "center": [-5, 0, 0],
-      "bottom_radius": 1.5,
-      "top_radius": 0.5,
-      "height": 3,
-      "refractive_index": 1.5,
-      "color": 800
-    }
-  ]
-}
+```yaml
+source:
+  position: [0, 0, -8]
+  direction: [0, 0, 1]
+  ray_count: 49
+  opening_angle_degrees: 60
+path_length: 20
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+  worker_count: 0
+detector:
+  name: Exit plane detector
+  center: [0, 0, 8]
+  normal: [0, 0, -1]
+  u_axis: [1, 0, 0]
+  width: 20
+  height: 20
+  bins_x: 100
+  bins_y: 100
+  color: 2
+objects:
+  - type: sphere
+    name: Glass sphere
+    center: [0, 0, 0]
+    radius: 3
+    refractive_index: 1.5
+    color: 800
+  - type: box
+    name: Glass block
+    center: [5, 0, 0]
+    size: [2, 3, 4]
+    refractive_index: 1.52
+    color: 418
+  - type: tube
+    name: Cylindrical lens
+    center: [0, 5, 0]
+    radius: 1
+    height: 3
+    refractive_index: 1.49
+    color: 432
+  - type: cone
+    name: Tapered lens
+    center: [-5, 0, 0]
+    bottom_radius: 1.5
+    top_radius: 0.5
+    height: 3
+    refractive_index: 1.5
+    color: 800
 ```
 
-Set `"detector": null` or omit `detector` to disable detection. Detector bin
+Set `detector: null` or omit `detector` to disable detection. Detector bin
 counts must be between 1 and 1000 per axis, with at most 1,000,000 bins total.
 Spheres use `radius`; boxes use full `size` along X/Y/Z; tubes use `radius` and
 `height`; cones use `bottom_radius`, `top_radius`, and `height` (set either
@@ -150,7 +134,7 @@ The source must be outside every object's bounding sphere. The direction vector
 is normalized automatically. Ray count is limited to 1–10000. The 3D view can
 be rotated with the mouse.
 
-Run the JSON loader tests with `ctest --test-dir build --output-on-failure`.
+Run the scene loader tests with `ctest --test-dir build --output-on-failure`.
 
 At each boundary, the unpolarized Fresnel equations split ray power into
 reflected and transmitted branches; total internal reflection sends all power
