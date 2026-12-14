@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,7 @@ struct PlaneDetectorDescription {
   int binsX;
   int binsY;
   int color;
+  bool showColor = false;
 };
 
 struct SourceDescription {
@@ -48,6 +50,7 @@ struct SourceDescription {
   std::size_t rayCount;
   std::size_t displayedRayCount;
   double openingAngleDegrees;
+  std::optional<std::array<int, 3>> rgb;
 };
 
 struct SceneConfig {

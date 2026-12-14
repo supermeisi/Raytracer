@@ -42,6 +42,9 @@ selected ray are drawn. It defaults to `ray_count`, accepts zero to hide rays,
 and is capped at `ray_count`. All rays from all sources contribute to the same
 detector histograms. Use a nonempty `sources` array; existing scenes with a
 single `source` object are also supported, but cannot combine both keys.
+An optional source `rgb` is a three-element array of integers from 0 to 255.
+When specified, the source marker and its ray branches use that color.
+Without `rgb`, the previous ray coloring is retained and detected light is white.
 The `optics.worker_count` setting controls the number of tracing
 threads: `0` (the default) uses the available hardware concurrency, and a
 positive value selects an explicit worker count from 1 to 256. The terminal
@@ -104,16 +107,24 @@ normal. Each ray branch is absorbed by the nearest detector it hits, and its
 intensity is accumulated in that detector's 2D histogram. If detectors are at
 the same distance, the first in the list wins. Each outline appears in the 3D
 scene, with a separate ROOT `COLZ` histogram canvas for each detector.
+Set a detector's `show_color: true` to open an additional RGB image. Detected
+colors mix additively, weighted by branch intensity. Image brightness is scaled
+by the detector's brightest intensity bin; black means no detected light (or
+an explicitly black source). The image's top corresponds to positive detector
+`v`. The intensity histogram remains available, independently of this setting.
+This is an RGB visualization, not a wavelength-dependent optical model.
 
 ```yaml
 sources:
   - position: [0, 0, -8]
     direction: [0, 0, 1]
+    rgb: [255, 0, 0]
     ray_count: 49
     displayed_ray_count: 20
     opening_angle_degrees: 60
   - position: [-5, 0, -8]
     direction: [0, 0, 1]
+    rgb: [0, 0, 255]
     ray_count: 49
     displayed_ray_count: 20
     opening_angle_degrees: 60
@@ -132,6 +143,7 @@ detectors:
     bins_x: 100
     bins_y: 100
     color: 2
+    show_color: true
   - name: Reflection detector
     center: [0, 0, -10]
     normal: [0, 0, 1]

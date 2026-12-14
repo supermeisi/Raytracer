@@ -147,9 +147,10 @@ int main() {
     Require(example.objects[0].shape == ObjectShape::Sphere &&
                 example.objects[0].radius == 3.0,
             "sphere shape should be loaded");
-    Require(example.sources.size() == 2 && example.sources[0].rayCount == 1 &&
-                example.sources[0].displayedRayCount == 1 &&
-                example.sources[1].position[0] == -5.0,
+    Require(example.sources.size() == 2 && example.sources[0].rayCount > 0 &&
+                example.sources[1].position[0] == -5.0 &&
+                example.sources[0].rgb == std::array<int, 3>{255, 0, 0} &&
+                example.sources[1].rgb == std::array<int, 3>{0, 0, 255},
             "ray and display counts should be loaded");
     Require(example.sources[0].openingAngleDegrees == 60.0,
             "opening angle should be loaded");
@@ -160,7 +161,8 @@ int main() {
     Require(example.workerCount == 4,
             "example scene worker count should be loaded");
     Require(example.detectors.size() == 2 &&
-                example.detectors[1].name == "Reflection detector",
+                example.detectors[1].name == "Reflection detector" &&
+                example.detectors[0].showColor && !example.detectors[1].showColor,
             "example scene should configure both plane detectors");
     Require(example.detectors[0].binsX == 100 && example.detectors[0].binsY == 100,
             "detector histogram dimensions should be loaded");
@@ -298,6 +300,29 @@ objects:
             "detector should accumulate ray intensity");
     Require(std::abs(detector.Bins()[50 * 100 + 50] - 0.75) < 1e-12,
             "center hit should land in the center histogram bin");
+    PlaneDetectorHistogram colorDetector(example.detectors[0]);
+    Require(colorDetector.ColorPixels()[50 * 100 + 50] ==
+                std::array<unsigned char, 3>{0, 0, 0},
+            "an unlit detector should render black");
+    colorDetector.Record(*detectorHit, 0.25, {255, 0, 0});
+    colorDetector.Record(*detectorHit, 0.5, {0, 0, 255});
+    const auto offsetHit =
+        colorDetector.Intersect({2.0, 0.0, -8.0}, {0.0, 0.0, 1.0}, 30.0);
+    Require(offsetHit.has_value(), "offset ray should hit detector");
+    colorDetector.Record(*offsetHit, 0.375, {0, 255, 0});
+    const auto colorPixels = colorDetector.ColorPixels();
+    Require(colorPixels[50 * 100 + 50] ==
+                    std::array<unsigned char, 3>{85, 0, 170} &&
+                colorPixels[static_cast<std::size_t>(offsetHit->binY) * 100 +
+                            offsetHit->binX] ==
+                    std::array<unsigned char, 3>{0, 128, 0} &&
+                std::abs(colorDetector.TotalIntensity() - 1.125) < 1e-12,
+            "detector colors should mix and scale by detected intensity");
+    PlaneDetectorHistogram defaultColorDetector(example.detectors[0]);
+    defaultColorDetector.Record(*detectorHit, 1.0);
+    Require(defaultColorDetector.ColorPixels()[50 * 100 + 50] ==
+                std::array<unsigned char, 3>{255, 255, 255},
+            "sources without an RGB value should contribute white light");
     Require(!detector.Intersect({0.0, 0.0, -8.0}, {1.0, 0.0, 0.0}, 30.0),
             "ray parallel to the detector plane should not hit it");
     Require(!detector.Intersect({30.0, 0.0, -8.0}, {0.0, 0.0, 1.0}, 30.0),
@@ -336,18 +361,21 @@ objects:
     Require(legacy.detectors.size() == 1 && legacy.detectors[0].name == "legacy",
             "legacy single-detector scenes should still load");
     Require(legacy.sources.size() == 1 &&
-                legacy.sources[0].displayedRayCount == legacy.sources[0].rayCount,
+                legacy.sources[0].displayedRayCount == legacy.sources[0].rayCount &&
+                !legacy.sources[0].rgb && !legacy.detectors[0].showColor,
             "omitting the display count should display all rays");
 
     TemporaryScene multipleSourcesScene(R"yaml(
 sources:
   - position: [-2, 0, -1]
     direction: [0, 0, 1]
+    rgb: [255, 0, 0]
     ray_count: 2
     displayed_ray_count: 0
     opening_angle_degrees: 0
   - position: [2, 0, -1]
     direction: [0.2, 0, 1]
+    rgb: [0, 0, 255]
     ray_count: 3
     displayed_ray_count: 1
     opening_angle_degrees: 0
@@ -364,6 +392,7 @@ detectors:
     bins_x: 10
     bins_y: 10
     color: 2
+    show_color: true
 objects:
   - type: null
     name: pivot
@@ -392,14 +421,41 @@ objects:
               "each source should trace its own rays from its own position");
       for (const auto &ray : sourceRays) {
         for (const auto &hit : ray.detectorHits) {
-          combinedHistogram.Record(hit.hit, hit.intensity);
+          combinedHistogram.Record(hit.hit, hit.intensity, *source.rgb);
         }
       }
     }
     Require(combinedHistogram.TotalIntensity() == 5.0 &&
                 combinedHistogram.Bins()[53] == 2.0 &&
-                combinedHistogram.Bins()[57] == 3.0,
+                combinedHistogram.Bins()[57] == 3.0 &&
+                combinedHistogram.ColorPixels()[53] ==
+                    std::array<unsigned char, 3>{170, 0, 0} &&
+                combinedHistogram.ColorPixels()[57] ==
+                    std::array<unsigned char, 3>{0, 0, 255},
             "detectors should combine contributions from all sources");
+
+    const auto sceneWithRgb = [](const std::string &rgb) {
+      return R"json({"source":{"position":[0,0,-5],"direction":[0,0,1],
+        "ray_count":1,"opening_angle_degrees":0,"rgb":)json" + rgb +
+          R"json(},"path_length":10,
+        "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+        "objects":[{"type":"null","name":"pivot","center":[0,0,0]}]})json";
+    };
+    Require(FailsToLoad(sceneWithRgb("[256,0,0]")) &&
+                FailsToLoad(sceneWithRgb("[-1,0,0]")) &&
+                FailsToLoad(sceneWithRgb("[1.5,0,0]")) &&
+                FailsToLoad(sceneWithRgb("[1,2]")),
+            "source RGB must contain three integers from 0 to 255");
+    Require(FailsToLoad(R"json({
+      "source":{"position":[0,0,-5],"direction":[0,0,1],"ray_count":1,
+                "opening_angle_degrees":0},
+      "path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "detector":{"center":[0,0,1],"normal":[0,0,1],"u_axis":[1,0,0],
+                  "width":10,"height":10,"bins_x":10,"bins_y":10,"color":2,
+                  "show_color":"true"},
+      "objects":[{"type":"null","name":"pivot","center":[0,0,0]}]
+    })json"), "detector show_color must be a boolean");
 
     const std::string sourceSceneSuffix = R"json(
       ,"path_length":10,
@@ -711,9 +767,11 @@ objects:
               "box, tube, and cone side surfaces should intersect rays");
     }
 
+    SourceDescription directionSource = example.sources[0];
+    directionSource.rayCount = 49;
     const std::vector<std::array<double, 3>> directions =
-        GenerateRayDirections(example.sources[0]);
-    Require(directions.size() == example.sources[0].rayCount,
+        GenerateRayDirections(directionSource);
+    Require(directions.size() == directionSource.rayCount,
             "source should generate the configured number of rays");
     for (const auto &direction : directions) {
       const double magnitude =

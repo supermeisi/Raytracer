@@ -1,11 +1,13 @@
 sources:
   - position: [0.0, 0.0, -8.0]
     direction: [0.0, 0.0, 1.0]
+    rgb: [255, 0, 0]
     ray_count: 1000000
     displayed_ray_count: 100
     opening_angle_degrees: 60.0
   - position: [-5.0, 0.0, -8.0]
     direction: [0.0, 0.0, 1.0]
+    rgb: [0, 0, 255]
     ray_count: 1000000
     displayed_ray_count: 100
     opening_angle_degrees: 60.0
@@ -27,6 +29,7 @@ detectors:
     bins_x: 100
     bins_y: 100
     color: 2
+    show_color: true
   - name: Reflection detector
     center: [0.0, 0.0, -10.0]
     normal: [0.0, 0.0, 1.0]
@@ -36,6 +39,7 @@ detectors:
     bins_x: 100
     bins_y: 100
     color: 4
+    show_color: true
 
 objects:
   - type: sphere

@@ -654,12 +654,32 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
               ? ReadCount(source.at("displayed_ray_count"),
                           prefix + ".displayed_ray_count")
               : rayCount;
+      std::optional<std::array<int, 3>> rgb;
+      if (source.contains("rgb")) {
+        const Json &value = source.at("rgb");
+        if (!value.is_array() || value.size() != 3) {
+          throw std::runtime_error(prefix + ".rgb must contain 3 integers");
+        }
+        std::array<int, 3> components{};
+        for (std::size_t i = 0; i < components.size(); ++i) {
+          const std::size_t component =
+              ReadCount(value.at(i),
+                        prefix + ".rgb[" + std::to_string(i) + "]");
+          if (component > 255) {
+            throw std::runtime_error(prefix +
+                                     ".rgb components must be in [0, 255]");
+          }
+          components[i] = static_cast<int>(component);
+        }
+        rgb = components;
+      }
       scene.sources.push_back({
           ReadVector3(source.at("position"), prefix + ".position"),
           ReadVector3(source.at("direction"), prefix + ".direction"),
           rayCount, displayedRayCount,
           ReadFiniteNumber(source.at("opening_angle_degrees"),
-                           prefix + ".opening_angle_degrees")});
+                           prefix + ".opening_angle_degrees"),
+          rgb});
     };
     if (root.contains("sources")) {
       const Json &sources = root.at("sources");
@@ -899,6 +919,10 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
         throw std::runtime_error(prefix + ".color must be an integer ROOT "
                                  "color index");
       }
+      if (detector.contains("show_color") &&
+          !detector.at("show_color").is_boolean()) {
+        throw std::runtime_error(prefix + ".show_color must be a boolean");
+      }
 
       scene.detectors.push_back(PlaneDetectorDescription{
           detector.value("name", std::string("Plane detector")),
@@ -909,7 +933,8 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
           ReadFiniteNumber(detector.at("height"), prefix + ".height"),
           binsX.get<int>(),
           binsY.get<int>(),
-          colorValue.get<int>()});
+          colorValue.get<int>(),
+          detector.value("show_color", false)});
     };
     if (root.contains("detector") && !root.at("detector").is_null()) {
       readDetector(root.at("detector"), "detector");

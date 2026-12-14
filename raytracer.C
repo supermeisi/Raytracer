@@ -6,6 +6,7 @@
 #include <TCanvas.h>
 #include <TColor.h>
 #include <TH2D.h>
+#include <TImage.h>
 #include <TLegend.h>
 #include <TMath.h>
 #include <TPolyLine3D.h>
@@ -22,6 +23,8 @@
 #include <future>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -141,6 +144,41 @@ void DrawDetectorHistogram(const PlaneDetectorHistogram &detectorHistogram,
   }
   histogram->SetStats(false);
   histogram->Draw("COLZ");
+  canvas->Modified();
+  canvas->Update();
+}
+
+void DrawDetectorColor(const PlaneDetectorHistogram &detectorHistogram,
+                       std::size_t index) {
+  const PlaneDetectorDescription &detector = detectorHistogram.Description();
+  const auto pixels = detectorHistogram.ColorPixels();
+  std::unique_ptr<TImage> image(TImage::Create());
+  if (!image) {
+    throw std::runtime_error("ROOT image support is required for detector colors");
+  }
+  image->SetName(("detected_color_" + std::to_string(index)).c_str());
+  image->SetImage(detectorHistogram.Bins().data(), detector.binsX,
+                  detector.binsY);
+  UInt_t *argb = image->GetArgbArray();
+  if (!argb) {
+    throw std::runtime_error("could not create detector color image");
+  }
+  for (int y = 0; y < detector.binsY; ++y) {
+    for (int x = 0; x < detector.binsX; ++x) {
+      const auto &rgb =
+          pixels[static_cast<std::size_t>(y) * detector.binsX + x];
+      const std::size_t pixel =
+          static_cast<std::size_t>(detector.binsY - 1 - y) * detector.binsX + x;
+      argb[pixel] = 0xff000000U | (static_cast<UInt_t>(rgb[0]) << 16) |
+                    (static_cast<UInt_t>(rgb[1]) << 8) | rgb[2];
+    }
+  }
+  const std::string name = "detector_color_canvas_" + std::to_string(index);
+  const std::string title = detector.name + " (light color)";
+  TCanvas *canvas = new TCanvas(name.c_str(), title.c_str(), 900, 700);
+  image->SetBit(TObject::kCanDelete);
+  image->Draw();
+  image.release();
   canvas->Modified();
   canvas->Update();
 }
@@ -288,11 +326,12 @@ void DrawOpticalObject(const ObjectDescription &object) {
 }
 
 void DrawSegment(const RaySegment &segment, Color_t outsideColor,
-                 const SceneConfig &scene, SceneBounds &bounds) {
+                 bool useSourceColor, const SceneConfig &scene,
+                 SceneBounds &bounds) {
   TPolyLine3D *line = new TPolyLine3D(2);
   line->SetPoint(0, segment.start[0], segment.start[1], segment.start[2]);
   line->SetPoint(1, segment.end[0], segment.end[1], segment.end[2]);
-  const Color_t color = segment.objectIndex >= 0
+  const Color_t color = segment.objectIndex >= 0 && !useSourceColor
                             ? scene.objects[segment.objectIndex].color
                             : outsideColor;
   line->SetLineColor(color);
@@ -349,6 +388,10 @@ void raytracer(const SceneConfig &scene) {
   for (std::size_t sourceIndex = 0; sourceIndex < scene.sources.size();
        ++sourceIndex) {
     const SourceDescription &source = scene.sources[sourceIndex];
+    const Color_t sourceColor =
+        source.rgb
+            ? TColor::GetColor((*source.rgb)[0], (*source.rgb)[1], (*source.rgb)[2])
+            : kBlack;
     const TVector3 sourcePosition = ToVector3(source.position);
     bounds.Include(sourcePosition);
     const std::vector<std::array<double, 3>> rayDirections =
@@ -387,14 +430,16 @@ void raytracer(const SceneConfig &scene) {
 
     for (std::size_t rayIndex :
          SelectDisplayedRays(tracedRays.size(), source.displayedRayCount)) {
-      const Color_t color = rayColors[rayIndex % 7];
+      const Color_t color = source.rgb ? sourceColor : rayColors[rayIndex % 7];
       for (const RaySegment &segment : tracedRays[rayIndex].segments) {
-        DrawSegment(segment, color, scene, bounds);
+        DrawSegment(segment, color, source.rgb.has_value(), scene, bounds);
       }
     }
     for (const TracedRay &ray : tracedRays) {
       for (const TracedDetectorHit &hit : ray.detectorHits) {
-        detectorHistograms.at(hit.detectorIndex).Record(hit.hit, hit.intensity);
+        detectorHistograms.at(hit.detectorIndex)
+            .Record(hit.hit, hit.intensity,
+                    source.rgb.value_or(std::array<int, 3>{255, 255, 255}));
       }
     }
 
@@ -403,7 +448,7 @@ void raytracer(const SceneConfig &scene) {
                      sourcePosition.Z());
     marker->SetMarkerStyle(29);
     marker->SetMarkerSize(2.0);
-    marker->SetMarkerColor(kBlack);
+    marker->SetMarkerColor(sourceColor);
     marker->Draw("same");
     if (!sourceMarker) {
       sourceMarker = marker;
@@ -414,7 +459,7 @@ void raytracer(const SceneConfig &scene) {
       std::min<std::size_t>(scene.objects.size(), 8);
   TLegend *legend = new TLegend(
       0.72, std::max(0.05, 0.95 - 0.04 * (displayedObjects + 2)), 0.97, 0.95);
-  legend->AddEntry(MakeLegendLine(rayColors[0]), "Ray in air", "l");
+  legend->AddEntry(MakeLegendLine(rayColors[0]), "Ray path", "l");
   for (std::size_t i = 0; i < displayedObjects; ++i) {
     const ObjectDescription &object = scene.objects[i];
     legend->AddEntry(MakeLegendLine(object.color), object.name.c_str(), "l");
@@ -441,5 +486,8 @@ void raytracer(const SceneConfig &scene) {
   canvas->Update();
   for (std::size_t i = 0; i < detectorHistograms.size(); ++i) {
     DrawDetectorHistogram(detectorHistograms[i], i);
+    if (scene.detectors[i].showColor) {
+      DrawDetectorColor(detectorHistograms[i], i);
+    }
   }
 }

@@ -42,6 +42,9 @@ PlaneDetectorHistogram::PlaneDetectorHistogram(
       bins_(static_cast<std::size_t>(detector.binsX) *
                 static_cast<std::size_t>(detector.binsY),
             0.0) {
+  if (detector.showColor) {
+    colorBins_.resize(bins_.size(), {0.0, 0.0, 0.0});
+  }
   const double projection = Dot(detector.uAxis, normal_);
   uAxis_ = {detector.uAxis[0] - projection * normal_[0],
             detector.uAxis[1] - projection * normal_[1],
@@ -94,15 +97,27 @@ PlaneDetectorHistogram::Intersect(const std::array<double, 3> &origin,
   return DetectorHit{distance, u, v, binX, binY};
 }
 
-void PlaneDetectorHistogram::Record(const DetectorHit &hit, double intensity) {
+void PlaneDetectorHistogram::Record(const DetectorHit &hit, double intensity,
+                                     const std::array<int, 3> &rgb) {
   if (!std::isfinite(intensity) || intensity < 0.0) {
     throw std::invalid_argument(
         "detected intensity must be finite and nonnegative");
+  }
+  for (int component : rgb) {
+    if (component < 0 || component > 255) {
+      throw std::invalid_argument(
+          "detected RGB components must be in [0, 255]");
+    }
   }
   const std::size_t index = static_cast<std::size_t>(hit.binY) *
                                 static_cast<std::size_t>(detector_.binsX) +
                             static_cast<std::size_t>(hit.binX);
   bins_.at(index) += intensity;
+  if (!colorBins_.empty()) {
+    for (std::size_t component = 0; component < rgb.size(); ++component) {
+      colorBins_[index][component] += intensity * (rgb[component] / 255.0);
+    }
+  }
   totalIntensity_ += intensity;
 }
 
@@ -112,6 +127,26 @@ const PlaneDetectorDescription &PlaneDetectorHistogram::Description() const {
 
 const std::vector<double> &PlaneDetectorHistogram::Bins() const {
   return bins_;
+}
+
+std::vector<std::array<unsigned char, 3>>
+PlaneDetectorHistogram::ColorPixels() const {
+  if (colorBins_.empty()) {
+    throw std::logic_error("detector color display is not enabled");
+  }
+  std::vector<std::array<unsigned char, 3>> pixels(colorBins_.size(), {0, 0, 0});
+  const double maxIntensity = *std::max_element(bins_.begin(), bins_.end());
+  if (maxIntensity == 0.0) {
+    return pixels;
+  }
+  for (std::size_t i = 0; i < pixels.size(); ++i) {
+    for (std::size_t component = 0; component < pixels[i].size(); ++component) {
+      const double scaled = colorBins_[i][component] / maxIntensity * 255.0;
+      pixels[i][component] = static_cast<unsigned char>(
+          std::lround(std::clamp(scaled, 0.0, 255.0)));
+    }
+  }
+  return pixels;
 }
 
 double PlaneDetectorHistogram::TotalIntensity() const {
