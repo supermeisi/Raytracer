@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -327,6 +328,18 @@ double ReadFiniteNumber(const Json &value, const std::string &description) {
   return number;
 }
 
+std::size_t ReadCount(const Json &value, const std::string &description) {
+  if (!value.is_number_integer() ||
+      (!value.is_number_unsigned() && value.get<std::int64_t>() < 0)) {
+    throw std::runtime_error(description + " must be a nonnegative integer");
+  }
+  const auto count = value.get<std::uint64_t>();
+  if (count > std::numeric_limits<std::size_t>::max()) {
+    throw std::runtime_error(description + " exceeds the supported integer range");
+  }
+  return static_cast<std::size_t>(count);
+}
+
 std::array<double, 3> ReadVector3(const Json &value,
                                   const std::string &description) {
   if (!value.is_array() || value.size() != 3) {
@@ -378,18 +391,24 @@ double BoundingRadius(const ObjectDescription &object) {
 }
 
 void ValidateScene(const SceneConfig &scene) {
-  if (scene.rayCount < 1 || scene.rayCount > 10000) {
-    throw std::runtime_error("source.ray_count must be between 1 and 10000");
+  if (scene.sources.empty()) {
+    throw std::runtime_error("sources must contain at least one source");
   }
-  if (scene.openingAngleDegrees < 0.0 || scene.openingAngleDegrees > 180.0) {
-    throw std::runtime_error(
-        "source.opening_angle_degrees must be between 0 and 180");
-  }
-  const double directionMagnitude =
-      std::hypot(scene.sourceDirection[0], scene.sourceDirection[1],
-                 scene.sourceDirection[2]);
-  if (!std::isfinite(directionMagnitude) || directionMagnitude <= 0.0) {
-    throw std::runtime_error("source.direction must not be the zero vector");
+  for (std::size_t i = 0; i < scene.sources.size(); ++i) {
+    const SourceDescription &source = scene.sources[i];
+    const std::string prefix = "sources[" + std::to_string(i) + "]";
+    if (source.rayCount == 0) {
+      throw std::runtime_error(prefix + ".ray_count must be greater than 0");
+    }
+    if (source.openingAngleDegrees < 0.0 || source.openingAngleDegrees > 180.0) {
+      throw std::runtime_error(
+          prefix + ".opening_angle_degrees must be between 0 and 180");
+    }
+    const double directionMagnitude =
+        std::hypot(source.direction[0], source.direction[1], source.direction[2]);
+    if (!std::isfinite(directionMagnitude) || directionMagnitude <= 0.0) {
+      throw std::runtime_error(prefix + ".direction must not be the zero vector");
+    }
   }
   if (scene.pathLength <= 0.0) {
     throw std::runtime_error("path_length must be greater than 0");
@@ -483,13 +502,15 @@ void ValidateScene(const SceneConfig &scene) {
       throw std::runtime_error("objects[" + std::to_string(i) +
                                "].refractive_index must be greater than 0");
     }
-    const double sourceDistanceSquared =
-        DistanceSquared(scene.sourcePosition, object.center);
     const double objectBound = BoundingRadius(object);
-    if (sourceDistanceSquared <= objectBound * objectBound) {
-      throw std::runtime_error(
-          "source.position must be outside every optical object's bounding "
-          "sphere");
+    for (std::size_t sourceIndex = 0; sourceIndex < scene.sources.size();
+         ++sourceIndex) {
+      if (DistanceSquared(scene.sources[sourceIndex].position, object.center) <=
+          objectBound * objectBound) {
+        throw std::runtime_error(
+            "sources[" + std::to_string(sourceIndex) +
+            "].position must be outside every optical object's bounding sphere");
+      }
     }
 
     for (std::size_t j = 0; j < i; ++j) {
@@ -592,17 +613,9 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
   }
 
   try {
-    const Json &source = root.at("source");
     const Json &optics = root.at("optics");
-    if (!source.is_object()) {
-      throw std::runtime_error("source must be a YAML object");
-    }
     if (!optics.is_object()) {
       throw std::runtime_error("optics must be a YAML object");
-    }
-    const Json &rayCount = source.at("ray_count");
-    if (!rayCount.is_number_integer()) {
-      throw std::runtime_error("source.ray_count must be an integer");
     }
     const Json &maxBoundaryInteractions =
         optics.at("max_boundary_interactions");
@@ -618,11 +631,7 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
       workerCount = optics.at("worker_count").get<int>();
     }
 
-    SceneConfig scene{ReadVector3(source.at("position"), "source.position"),
-                      ReadVector3(source.at("direction"), "source.direction"),
-                      rayCount.get<int>(),
-                      ReadFiniteNumber(source.at("opening_angle_degrees"),
-                                       "source.opening_angle_degrees"),
+    SceneConfig scene{{},
                       ReadFiniteNumber(root.at("path_length"), "path_length"),
                       ReadFiniteNumber(optics.at("minimum_branch_intensity"),
                                        "optics.minimum_branch_intensity"),
@@ -630,6 +639,39 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
                       workerCount,
                       {},
                       {}};
+
+    if (root.contains("source") && root.contains("sources")) {
+      throw std::runtime_error("use either source or sources, not both");
+    }
+    const auto readSource = [&](const Json &source, const std::string &prefix) {
+      if (!source.is_object()) {
+        throw std::runtime_error(prefix + " must be a YAML object");
+      }
+      const std::size_t rayCount =
+          ReadCount(source.at("ray_count"), prefix + ".ray_count");
+      const std::size_t displayedRayCount =
+          source.contains("displayed_ray_count")
+              ? ReadCount(source.at("displayed_ray_count"),
+                          prefix + ".displayed_ray_count")
+              : rayCount;
+      scene.sources.push_back({
+          ReadVector3(source.at("position"), prefix + ".position"),
+          ReadVector3(source.at("direction"), prefix + ".direction"),
+          rayCount, displayedRayCount,
+          ReadFiniteNumber(source.at("opening_angle_degrees"),
+                           prefix + ".opening_angle_degrees")});
+    };
+    if (root.contains("sources")) {
+      const Json &sources = root.at("sources");
+      if (!sources.is_array()) {
+        throw std::runtime_error("sources must be a YAML array");
+      }
+      for (std::size_t i = 0; i < sources.size(); ++i) {
+        readSource(sources.at(i), "sources[" + std::to_string(i) + "]");
+      }
+    } else if (root.contains("source")) {
+      readSource(root.at("source"), "source");
+    }
 
     const Json &objects = root.at("objects");
     if (!objects.is_array()) {
@@ -890,11 +932,11 @@ SceneConfig LoadSceneConfig(const std::string &filePath) {
 }
 
 std::vector<std::array<double, 3>>
-GenerateRayDirections(const SceneConfig &scene) {
+GenerateRayDirections(const SourceDescription &source) {
   constexpr double kPi = 3.14159265358979323846;
   constexpr double kGoldenAngle = 2.39996322972865332;
 
-  std::array<double, 3> forward = scene.sourceDirection;
+  std::array<double, 3> forward = source.direction;
   const double magnitude = std::hypot(forward[0], forward[1], forward[2]);
   const double inverseMagnitude = 1.0 / magnitude;
   for (double &component : forward) {
@@ -917,15 +959,15 @@ GenerateRayDirections(const SceneConfig &scene) {
                                  forward[2] * right[0] - forward[0] * right[2],
                                  forward[0] * right[1] - forward[1] * right[0]};
 
-  const double halfAngle = 0.5 * scene.openingAngleDegrees * kPi / 180.0;
+  const double halfAngle = 0.5 * source.openingAngleDegrees * kPi / 180.0;
   const double minimumCosine = std::cos(halfAngle);
   std::vector<std::array<double, 3>> directions;
-  directions.reserve(static_cast<std::size_t>(scene.rayCount));
+  directions.reserve(source.rayCount);
   directions.push_back(forward);
 
-  for (int i = 1; i < scene.rayCount; ++i) {
+  for (std::size_t i = 1; i < source.rayCount; ++i) {
     const double radialFraction =
-        static_cast<double>(i) / static_cast<double>(scene.rayCount - 1);
+        static_cast<double>(i) / static_cast<double>(source.rayCount - 1);
     const double cosine = 1.0 - radialFraction * (1.0 - minimumCosine);
     const double sine = std::sqrt(std::max(0.0, 1.0 - cosine * cosine));
     const double azimuth = (i - 1) * kGoldenAngle;

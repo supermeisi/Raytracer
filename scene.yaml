@@ -1,8 +1,14 @@
-source:
-  position: [0.0, 0.0, -8.0]
-  direction: [0.0, 0.0, 1.0]
-  ray_count: 1
-  opening_angle_degrees: 60.0
+sources:
+  - position: [0.0, 0.0, -8.0]
+    direction: [0.0, 0.0, 1.0]
+    ray_count: 1000000
+    displayed_ray_count: 100
+    opening_angle_degrees: 60.0
+  - position: [-5.0, 0.0, -8.0]
+    direction: [0.0, 0.0, 1.0]
+    ray_count: 1000000
+    displayed_ray_count: 100
+    opening_angle_degrees: 60.0
 
 path_length: 20.0
 

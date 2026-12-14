@@ -2,6 +2,7 @@
 #define ROOT_RAY_TRACER_SCENE_CONFIG_H
 
 #include <array>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -41,11 +42,16 @@ struct PlaneDetectorDescription {
   int color;
 };
 
-struct SceneConfig {
-  std::array<double, 3> sourcePosition;
-  std::array<double, 3> sourceDirection;
-  int rayCount;
+struct SourceDescription {
+  std::array<double, 3> position;
+  std::array<double, 3> direction;
+  std::size_t rayCount;
+  std::size_t displayedRayCount;
   double openingAngleDegrees;
+};
+
+struct SceneConfig {
+  std::vector<SourceDescription> sources;
   double pathLength;
   double minimumBranchIntensity;
   int maxBoundaryInteractions;
@@ -56,7 +62,7 @@ struct SceneConfig {
 
 SceneConfig LoadSceneConfig(const std::string &filePath);
 std::vector<std::array<double, 3>>
-GenerateRayDirections(const SceneConfig &scene);
+GenerateRayDirections(const SourceDescription &source);
 std::array<double, 3>
 RotateVector3(const std::array<double, 3> &vector,
               const std::array<double, 3> &rotationDegrees);

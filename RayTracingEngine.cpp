@@ -352,8 +352,37 @@ TracedRay TraceRay(const SceneConfig &scene, const Vector &source,
 
 } // namespace
 
+std::vector<std::size_t> SelectDisplayedRays(std::size_t rayCount,
+                                             std::size_t displayedRayCount) {
+  const std::size_t count = std::min(rayCount, displayedRayCount);
+  std::vector<std::size_t> indices;
+  indices.reserve(count);
+  if (count == 0) {
+    return indices;
+  }
+  const std::size_t step = rayCount / count;
+  const std::size_t remainder = rayCount % count;
+  std::size_t index = 0;
+  std::size_t error = 0;
+  for (std::size_t i = 0; i < count; ++i) {
+    indices.push_back(index);
+    if (i + 1 == count) {
+      break;
+    }
+    index += step;
+    if (error >= count - remainder) {
+      ++index;
+      error -= count - remainder;
+    } else {
+      error += remainder;
+    }
+  }
+  return indices;
+}
+
 std::vector<TracedRay>
 TraceRaysParallel(const SceneConfig &scene,
+                  const SourceDescription &source,
                   const std::vector<std::array<double, 3>> &directions,
                   int workerCount, std::atomic<std::size_t> &completedRayCount) {
   if (workerCount < 0) {
@@ -376,7 +405,6 @@ TraceRaysParallel(const SceneConfig &scene,
                             static_cast<std::size_t>(workerCount));
   std::atomic<std::size_t> nextRay{0};
   completedRayCount.store(0, std::memory_order_relaxed);
-  const Vector source = scene.sourcePosition;
   std::vector<PlaneDetectorHistogram> detectors;
   detectors.reserve(scene.detectors.size());
   for (const auto &detector : scene.detectors) {
@@ -397,7 +425,8 @@ TraceRaysParallel(const SceneConfig &scene,
             if (index >= directions.size()) {
               break;
             }
-            rays[index] = TraceRay(scene, source, directions[index], detectors);
+            rays[index] =
+                TraceRay(scene, source.position, directions[index], detectors);
             completedRayCount.fetch_add(1, std::memory_order_relaxed);
           }
         } catch (...) {

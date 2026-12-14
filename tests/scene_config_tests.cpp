@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -146,8 +147,11 @@ int main() {
     Require(example.objects[0].shape == ObjectShape::Sphere &&
                 example.objects[0].radius == 3.0,
             "sphere shape should be loaded");
-    Require(example.rayCount == 500, "ray count should be loaded");
-    Require(example.openingAngleDegrees == 60.0,
+    Require(example.sources.size() == 2 && example.sources[0].rayCount == 1 &&
+                example.sources[0].displayedRayCount == 1 &&
+                example.sources[1].position[0] == -5.0,
+            "ray and display counts should be loaded");
+    Require(example.sources[0].openingAngleDegrees == 60.0,
             "opening angle should be loaded");
     Require(example.minimumBranchIntensity == 0.01,
             "Fresnel branch threshold should be loaded");
@@ -331,6 +335,95 @@ objects:
     const auto legacy = LoadSceneConfig(legacyDetectorScene.Path().string());
     Require(legacy.detectors.size() == 1 && legacy.detectors[0].name == "legacy",
             "legacy single-detector scenes should still load");
+    Require(legacy.sources.size() == 1 &&
+                legacy.sources[0].displayedRayCount == legacy.sources[0].rayCount,
+            "omitting the display count should display all rays");
+
+    TemporaryScene multipleSourcesScene(R"yaml(
+sources:
+  - position: [-2, 0, -1]
+    direction: [0, 0, 1]
+    ray_count: 2
+    displayed_ray_count: 0
+    opening_angle_degrees: 0
+  - position: [2, 0, -1]
+    direction: [0.2, 0, 1]
+    ray_count: 3
+    displayed_ray_count: 1
+    opening_angle_degrees: 0
+path_length: 10
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+detectors:
+  - center: [0, 0, 1]
+    normal: [0, 0, 1]
+    u_axis: [1, 0, 0]
+    width: 10
+    height: 10
+    bins_x: 10
+    bins_y: 10
+    color: 2
+objects:
+  - type: null
+    name: pivot
+    center: [0, 0, 0]
+)yaml");
+    const auto sourcesScene = LoadSceneConfig(multipleSourcesScene.Path().string());
+    Require(sourcesScene.sources.size() == 2 &&
+                sourcesScene.sources[0].displayedRayCount == 0 &&
+                sourcesScene.sources[1].displayedRayCount == 1,
+            "multiple sources should load individual display counts");
+    PlaneDetectorHistogram combinedHistogram(sourcesScene.detectors[0]);
+    for (const auto &source : sourcesScene.sources) {
+      const auto sourceDirections = GenerateRayDirections(source);
+      std::atomic<std::size_t> sourceProgress{0};
+      const auto sourceRays =
+          TraceRaysParallel(sourcesScene, source, sourceDirections, 2,
+                            sourceProgress);
+      Require(sourceRays.size() == source.rayCount &&
+                  sourceProgress.load() == source.rayCount &&
+                  sourceRays[0].segments[0].start == source.position &&
+                  std::abs(sourceDirections[0][0] -
+                           source.direction[0] /
+                               std::hypot(source.direction[0],
+                                          source.direction[1],
+                                          source.direction[2])) < 1e-12,
+              "each source should trace its own rays from its own position");
+      for (const auto &ray : sourceRays) {
+        for (const auto &hit : ray.detectorHits) {
+          combinedHistogram.Record(hit.hit, hit.intensity);
+        }
+      }
+    }
+    Require(combinedHistogram.TotalIntensity() == 5.0 &&
+                combinedHistogram.Bins()[53] == 2.0 &&
+                combinedHistogram.Bins()[57] == 3.0,
+            "detectors should combine contributions from all sources");
+
+    const std::string sourceSceneSuffix = R"json(
+      ,"path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "objects":[{"type":"sphere","center":[0,0,0],"radius":1,
+                  "refractive_index":1.5,"color":800}]
+    })json";
+    Require(FailsToLoad(R"json({"sources":[])json" + sourceSceneSuffix),
+            "an empty source array should be rejected");
+    Require(FailsToLoad(R"json({"sources":{})json" + sourceSceneSuffix),
+            "sources must be an array");
+    Require(FailsToLoad(R"json({"source":{},"sources":[])json" + sourceSceneSuffix),
+            "source and sources should not be combined");
+    Require(FailsToLoad(R"json({"sources":[
+      {"position":[0,0,-5],"direction":[0,0,1],"ray_count":1,"opening_angle_degrees":0},
+      {"position":[0,0,-5],"direction":[0,0,0],"ray_count":1,"opening_angle_degrees":0}
+    ])json" + sourceSceneSuffix),
+            "an invalid second source should be rejected");
+    Require(FailsToLoad(R"json({"sources":[
+      {"position":[0,0,-5],"direction":[0,0,1],"ray_count":1,"opening_angle_degrees":0},
+      {"position":[0,0,0],"direction":[0,0,1],"ray_count":1,"opening_angle_degrees":0}
+    ])json" + sourceSceneSuffix),
+            "every source must be outside optical objects");
+
     TemporaryScene emptyDetectorsScene(R"json({
       "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
                 "opening_angle_degrees":0},
@@ -342,6 +435,86 @@ objects:
     })json");
     Require(LoadSceneConfig(emptyDetectorsScene.Path().string()).detectors.empty(),
             "an empty detector array should disable detection");
+
+    TemporaryScene manyRaysScene(R"yaml(
+source:
+  position: [0, 0, -8]
+  direction: [0, 0, 1]
+  ray_count: 10001
+  displayed_ray_count: 0
+  opening_angle_degrees: 0
+path_length: 10
+optics:
+  minimum_branch_intensity: 0.01
+  max_boundary_interactions: 8
+detectors:
+  - center: [0, 0, -7]
+    normal: [0, 0, 1]
+    u_axis: [1, 0, 0]
+    width: 10
+    height: 10
+    bins_x: 10
+    bins_y: 10
+    color: 2
+objects:
+  - type: null
+    name: pivot
+    center: [0, 0, 0]
+)yaml");
+    const auto manyRays = LoadSceneConfig(manyRaysScene.Path().string());
+    const auto manyDirections = GenerateRayDirections(manyRays.sources[0]);
+    std::atomic<std::size_t> manyCompleted{0};
+    const auto manyTraced =
+        TraceRaysParallel(manyRays, manyRays.sources[0], manyDirections, 4,
+                          manyCompleted);
+    PlaneDetectorHistogram manyHistogram(manyRays.detectors[0]);
+    for (const auto &ray : manyTraced) {
+      for (const auto &hit : ray.detectorHits) {
+        manyHistogram.Record(hit.hit, hit.intensity);
+      }
+    }
+    Require(manyRays.sources[0].rayCount == 10001 &&
+                manyRays.sources[0].displayedRayCount == 0 &&
+                manyCompleted.load() == 10001 && manyTraced.size() == 10001 &&
+                manyHistogram.TotalIntensity() == 10001,
+            "more than 10000 rays should be traced and detected even when hidden");
+    Require(SelectDisplayedRays(10, 3) ==
+                std::vector<std::size_t>{0, 3, 6} &&
+                SelectDisplayedRays(3, 10) ==
+                    std::vector<std::size_t>{0, 1, 2} &&
+                SelectDisplayedRays(10, 0).empty() &&
+                SelectDisplayedRays(0, 10).empty(),
+            "display selection should be evenly spread and capped at ray count");
+    Require(SelectDisplayedRays(std::numeric_limits<std::size_t>::max(), 2) ==
+                std::vector<std::size_t>{
+                    0, std::numeric_limits<std::size_t>::max() / 2},
+            "display selection should not overflow for large ray counts");
+    TemporaryScene largeRayCountScene(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],
+                "ray_count":2147483648,"displayed_ray_count":3,
+                "opening_angle_degrees":0},
+      "path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "objects":[{"type":"null","name":"pivot","center":[0,0,0]}]
+    })json");
+    const auto largeRayCount = LoadSceneConfig(largeRayCountScene.Path().string());
+    Require(largeRayCount.sources[0].rayCount == 2147483648ULL &&
+                largeRayCount.sources[0].displayedRayCount == 3,
+            "ray counts should not be truncated to a signed int");
+    Require(FailsToLoad(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
+                "displayed_ray_count":-1,"opening_angle_degrees":0},
+      "path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "objects":[{"type":"null","name":"pivot","center":[0,0,0]}]
+    })json"), "negative display counts should be rejected");
+    Require(FailsToLoad(R"json({
+      "source":{"position":[0,0,-8],"direction":[0,0,1],"ray_count":1,
+                "displayed_ray_count":1.5,"opening_angle_degrees":0},
+      "path_length":10,
+      "optics":{"minimum_branch_intensity":0.01,"max_boundary_interactions":8},
+      "objects":[{"type":"null","name":"pivot","center":[0,0,0]}]
+    })json"), "fractional display counts should be rejected");
 
     TemporaryScene multipleDetectorsScene(R"yaml(
 source:
@@ -386,7 +559,7 @@ objects:
             "detector array should load every detector in order");
     std::atomic<std::size_t> multiCompleted{0};
     const auto multiRays = TraceRaysParallel(
-        multiple, {{0.0, 0.0, 1.0}}, 1, multiCompleted);
+        multiple, multiple.sources[0], {{0.0, 0.0, 1.0}}, 1, multiCompleted);
     std::vector<PlaneDetectorHistogram> multiHistograms;
     for (const auto &description : multiple.detectors) {
       multiHistograms.emplace_back(description);
@@ -402,7 +575,8 @@ objects:
                 std::to_string(multiHistograms[0].TotalIntensity()) + " front, " +
                 std::to_string(multiHistograms[1].TotalIntensity()) + " back");
     const auto parallelMultiRays = TraceRaysParallel(
-        multiple, {{0.0, 0.0, 1.0}, {0.0, 0.0, 1.0}}, 2, multiCompleted);
+        multiple, multiple.sources[0],
+        {{0.0, 0.0, 1.0}, {0.0, 0.0, 1.0}}, 2, multiCompleted);
     for (const auto &ray : parallelMultiRays) {
       Require(ray.detectorHits.size() == multiRays[0].detectorHits.size(),
               "parallel tracing should retain all detector hits");
@@ -418,14 +592,14 @@ objects:
     multiple.detectors[0].center = {0, 0, -1.5};
     multiple.detectors[1].center = {0, 0, -2};
     const auto nearestRays = TraceRaysParallel(
-        multiple, {{0.0, 0.0, 1.0}}, 1, multiCompleted);
+        multiple, multiple.sources[0], {{0.0, 0.0, 1.0}}, 1, multiCompleted);
     Require(nearestRays[0].detectorHits.size() == 1 &&
                 nearestRays[0].detectorHits[0].detectorIndex == 1 &&
                 std::abs(nearestRays[0].segments.back().end[2] + 2.0) < 1e-12,
             "nearest detector should absorb the ray regardless of array order");
     multiple.detectors[0].center = multiple.detectors[1].center;
     const auto tiedRays = TraceRaysParallel(
-        multiple, {{0.0, 0.0, 1.0}}, 1, multiCompleted);
+        multiple, multiple.sources[0], {{0.0, 0.0, 1.0}}, 1, multiCompleted);
     Require(tiedRays[0].detectorHits.size() == 1 &&
                 tiedRays[0].detectorHits[0].detectorIndex == 0,
             "equal-distance detector hits should select the first detector");
@@ -484,7 +658,7 @@ objects:
     std::atomic<std::size_t> stepProgress{0};
     const std::vector<std::array<double, 3>> stepRayDirection{{0, 0, 1}};
     const auto stepRays = TraceRaysParallel(
-        stepScene, stepRayDirection, 1, stepProgress);
+        stepScene, stepScene.sources[0], stepRayDirection, 1, stepProgress);
     bool stepObjectTraversed = false;
     for (const TracedRaySegment &segment : stepRays[0].segments) {
       stepObjectTraversed =
@@ -510,12 +684,13 @@ objects:
       SceneConfig shapeScene = additionalShapes;
       shapeScene.objects = {object};
       shapeScene.objects[0].center = {0.0, 0.0, 0.0};
-      shapeScene.sourcePosition = {0.0, 0.0, -5.0};
+      shapeScene.sources[0].position = {0.0, 0.0, -5.0};
       shapeScene.pathLength = 10.0;
       std::atomic<std::size_t> shapeProgress{0};
       const std::vector<std::array<double, 3>> straightRay{{0.0, 0.0, 1.0}};
       const auto shapeRays =
-          TraceRaysParallel(shapeScene, straightRay, 1, shapeProgress);
+          TraceRaysParallel(shapeScene, shapeScene.sources[0], straightRay, 1,
+                            shapeProgress);
       bool hitOpticalObject = false;
       for (const auto &segment : shapeRays.front().segments) {
         hitOpticalObject = hitOpticalObject || segment.objectIndex == 0;
@@ -523,10 +698,11 @@ objects:
       Require(hitOpticalObject,
               "box, tube, and cone should participate in ray tracing");
 
-      shapeScene.sourcePosition = {-5.0, 0.0, 0.0};
+      shapeScene.sources[0].position = {-5.0, 0.0, 0.0};
       const std::vector<std::array<double, 3>> sideRay{{1.0, 0.0, 0.0}};
       const auto sideRays =
-          TraceRaysParallel(shapeScene, sideRay, 1, shapeProgress);
+          TraceRaysParallel(shapeScene, shapeScene.sources[0], sideRay, 1,
+                            shapeProgress);
       bool hitSide = false;
       for (const auto &segment : sideRays.front().segments) {
         hitSide = hitSide || segment.objectIndex == 0;
@@ -536,8 +712,8 @@ objects:
     }
 
     const std::vector<std::array<double, 3>> directions =
-        GenerateRayDirections(example);
-    Require(directions.size() == static_cast<std::size_t>(example.rayCount),
+        GenerateRayDirections(example.sources[0]);
+    Require(directions.size() == example.sources[0].rayCount,
             "source should generate the configured number of rays");
     for (const auto &direction : directions) {
       const double magnitude =
@@ -553,8 +729,8 @@ objects:
                 std::abs(directions.front()[2] - 1.0) < 1e-12,
             "first generated ray should follow the configured source axis");
 
-    SceneConfig angledSource = example;
-    angledSource.sourceDirection = {2.0, -1.0, 3.0};
+    SourceDescription angledSource = example.sources[0];
+    angledSource.direction = {2.0, -1.0, 3.0};
     angledSource.rayCount = 25;
     angledSource.openingAngleDegrees = 40.0;
     const auto angledDirections = GenerateRayDirections(angledSource);
@@ -572,17 +748,19 @@ objects:
 
     SceneConfig threadedScene = example;
     threadedScene.detectors.resize(1);
-    threadedScene.rayCount = 64;
-    threadedScene.openingAngleDegrees = 30.0;
-    const auto threadedDirections = GenerateRayDirections(threadedScene);
+    threadedScene.sources[0].rayCount = 64;
+    threadedScene.sources[0].openingAngleDegrees = 30.0;
+    const auto threadedDirections = GenerateRayDirections(threadedScene.sources[0]);
     std::atomic<std::size_t> serialCompleted{0};
     const auto serialRays =
-        TraceRaysParallel(threadedScene, threadedDirections, 1, serialCompleted);
+        TraceRaysParallel(threadedScene, threadedScene.sources[0],
+                          threadedDirections, 1, serialCompleted);
     Require(serialCompleted.load() == threadedDirections.size(),
             "serial tracing progress should reach the ray count");
     std::atomic<std::size_t> parallelCompleted{0};
     const auto parallelRays = TraceRaysParallel(
-        threadedScene, threadedDirections, 4, parallelCompleted);
+        threadedScene, threadedScene.sources[0], threadedDirections, 4,
+        parallelCompleted);
     Require(parallelCompleted.load() == threadedDirections.size(),
             "parallel tracing progress should reach the ray count");
     Require(serialRays.size() == parallelRays.size(),

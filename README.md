@@ -1,7 +1,7 @@
 # ROOT 3D Ray Tracer
 
-This ROOT application traces a configurable beam of light rays from a point
-source through a transparent glass scene. It uses Snell's law at optical object
+This ROOT application traces configurable beams of light rays from point
+sources through a transparent glass scene. It uses Snell's law at optical object
 boundaries, reflects rays that undergo total internal reflection, and displays
 the ray paths and wireframe objects in an interactive 3D ROOT canvas.
 
@@ -29,16 +29,23 @@ Pass another scene description to load it instead:
 ./build/raytracer path/to/scene.yaml
 ```
 
-The YAML scene format configures the source position and beam, path length,
+The YAML scene format configures source positions and beams, path length,
 Fresnel branching controls, optional finite plane detectors, and an array of
-non-overlapping optical objects. The source's `ray_count` sets the exact number of
-rays, `direction` aims the center ray, and `opening_angle_degrees` sets the full
-cone angle (from 0 to 180 degrees). Rays are distributed over the cone using a
-deterministic spiral pattern, with the first ray following the configured
-direction. The `optics.worker_count` setting controls the number of tracing
+non-overlapping optical objects. Each source's `ray_count` sets the exact number
+of rays (limited by available memory), `direction` aims the center ray, and
+`opening_angle_degrees` sets the full cone angle (from 0 to 180 degrees). Rays
+are distributed over the cone using a deterministic spiral pattern, with the
+first ray following the configured direction. Each source's
+`displayed_ray_count` limits the number of rays drawn
+in the geometry window, selected evenly across the beam; all branches of each
+selected ray are drawn. It defaults to `ray_count`, accepts zero to hide rays,
+and is capped at `ray_count`. All rays from all sources contribute to the same
+detector histograms. Use a nonempty `sources` array; existing scenes with a
+single `source` object are also supported, but cannot combine both keys.
+The `optics.worker_count` setting controls the number of tracing
 threads: `0` (the default) uses the available hardware concurrency, and a
 positive value selects an explicit worker count from 1 to 256. The terminal
-shows the percentage and count of source rays completed; all ROOT drawing
+shows the percentage and count of rays completed for each source; all ROOT drawing
 remains on the main thread. Every optical object has a unique `name`, a
 snake_case-compatible identifier (letters, digits, and underscores, starting
 with a letter or underscore), refractive index, and ROOT color index. Supported shapes are spheres,
@@ -99,11 +106,17 @@ the same distance, the first in the list wins. Each outline appears in the 3D
 scene, with a separate ROOT `COLZ` histogram canvas for each detector.
 
 ```yaml
-source:
-  position: [0, 0, -8]
-  direction: [0, 0, 1]
-  ray_count: 49
-  opening_angle_degrees: 60
+sources:
+  - position: [0, 0, -8]
+    direction: [0, 0, 1]
+    ray_count: 49
+    displayed_ray_count: 20
+    opening_angle_degrees: 60
+  - position: [-5, 0, -8]
+    direction: [0, 0, 1]
+    ray_count: 49
+    displayed_ray_count: 20
+    opening_angle_degrees: 60
 path_length: 20
 optics:
   minimum_branch_intensity: 0.01
@@ -169,9 +182,9 @@ with their bases at `center.z - height/2` and `center.z + height/2`.
 Dimensions must be positive (cone radii may be zero, but not both). Objects
 must not overlap or touch; overlap validation uses their bounding spheres, so
 some separated shapes with overlapping bounding spheres may also be rejected.
-The source must be outside every object's bounding sphere. The direction vector
-is normalized automatically. Ray count is limited to 1–10000. The 3D view can
-be rotated with the mouse.
+Each source must be outside every object's bounding sphere. Each direction
+vector is normalized automatically. Each ray count must be at least 1. The 3D
+view can be rotated with the mouse.
 
 Run the scene loader tests with `ctest --test-dir build --output-on-failure`.
 

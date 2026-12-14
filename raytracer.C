@@ -306,7 +306,7 @@ void DrawSegment(const RaySegment &segment, Color_t outsideColor,
 
 void PrintProgress(std::size_t completed, std::size_t total) {
   const int percentage =
-      total == 0 ? 100 : static_cast<int>(100 * completed / total);
+      total == 0 ? 100 : static_cast<int>(100.0 * completed / total);
   std::cout << "\rTracing rays: " << percentage << "% (" << completed << "/"
             << total << ")" << std::flush;
 }
@@ -329,9 +329,7 @@ void raytracer(const SceneConfig &scene) {
   TCanvas *canvas =
       new TCanvas("raytracer_canvas", "ROOT 3D Ray Tracer", 1000, 800);
   TView *view = TView::CreateView(1);
-  const TVector3 source = ToVector3(scene.sourcePosition);
   SceneBounds bounds;
-  bounds.Include(source);
   std::vector<PlaneDetectorHistogram> detectorHistograms;
   detectorHistograms.reserve(scene.detectors.size());
 
@@ -347,53 +345,70 @@ void raytracer(const SceneConfig &scene) {
   const int rayColors[] = {kAzure + 2, kBlue + 1,   kCyan + 2, kMagenta + 1,
                            kGreen + 2, kViolet + 1, kRed + 1};
 
-  const std::vector<std::array<double, 3>> rayDirections =
-      GenerateRayDirections(scene);
-  std::atomic<std::size_t> completedRayCount{0};
-  auto tracing = std::async(std::launch::async, [&] {
-    return TraceRaysParallel(scene, rayDirections, scene.workerCount,
-                             completedRayCount);
-  });
-  PrintProgress(0, rayDirections.size());
-  int lastDisplayedPercentage = 0;
-  auto lastProgressUpdate = std::chrono::steady_clock::now();
-  while (tracing.wait_for(std::chrono::milliseconds(0)) !=
-         std::future_status::ready) {
-    const auto now = std::chrono::steady_clock::now();
-    if (now - lastProgressUpdate >= std::chrono::milliseconds(100)) {
-      const std::size_t completed =
-          completedRayCount.load(std::memory_order_relaxed);
-      const int percentage = static_cast<int>(
-          100 * completed / rayDirections.size());
-      if (percentage != lastDisplayedPercentage) {
-        PrintProgress(completed, rayDirections.size());
-        lastDisplayedPercentage = percentage;
+  TPolyMarker3D *sourceMarker = nullptr;
+  for (std::size_t sourceIndex = 0; sourceIndex < scene.sources.size();
+       ++sourceIndex) {
+    const SourceDescription &source = scene.sources[sourceIndex];
+    const TVector3 sourcePosition = ToVector3(source.position);
+    bounds.Include(sourcePosition);
+    const std::vector<std::array<double, 3>> rayDirections =
+        GenerateRayDirections(source);
+    std::atomic<std::size_t> completedRayCount{0};
+    auto tracing = std::async(std::launch::async, [&] {
+      return TraceRaysParallel(scene, source, rayDirections, scene.workerCount,
+                               completedRayCount);
+    });
+    if (scene.sources.size() > 1) {
+      std::cout << "Source " << sourceIndex + 1 << "/" << scene.sources.size()
+                << '\n';
+    }
+    PrintProgress(0, rayDirections.size());
+    int lastDisplayedPercentage = 0;
+    auto lastProgressUpdate = std::chrono::steady_clock::now();
+    while (tracing.wait_for(std::chrono::milliseconds(0)) !=
+           std::future_status::ready) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - lastProgressUpdate >= std::chrono::milliseconds(100)) {
+        const std::size_t completed =
+            completedRayCount.load(std::memory_order_relaxed);
+        const int percentage =
+            static_cast<int>(100.0 * completed / rayDirections.size());
+        if (percentage != lastDisplayedPercentage) {
+          PrintProgress(completed, rayDirections.size());
+          lastDisplayedPercentage = percentage;
+        }
+        lastProgressUpdate = now;
       }
-      lastProgressUpdate = now;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  const std::vector<TracedRay> tracedRays = tracing.get();
-  PrintProgress(rayDirections.size(), rayDirections.size());
-  std::cout << '\n';
+    const std::vector<TracedRay> tracedRays = tracing.get();
+    PrintProgress(rayDirections.size(), rayDirections.size());
+    std::cout << '\n';
 
-  for (std::size_t rayIndex = 0; rayIndex < tracedRays.size(); ++rayIndex) {
-    const TracedRay &ray = tracedRays[rayIndex];
-    const Color_t color = rayColors[rayIndex % 7];
-    for (const RaySegment &segment : ray.segments) {
-      DrawSegment(segment, color, scene, bounds);
+    for (std::size_t rayIndex :
+         SelectDisplayedRays(tracedRays.size(), source.displayedRayCount)) {
+      const Color_t color = rayColors[rayIndex % 7];
+      for (const RaySegment &segment : tracedRays[rayIndex].segments) {
+        DrawSegment(segment, color, scene, bounds);
+      }
     }
-    for (const TracedDetectorHit &hit : ray.detectorHits) {
-      detectorHistograms.at(hit.detectorIndex).Record(hit.hit, hit.intensity);
+    for (const TracedRay &ray : tracedRays) {
+      for (const TracedDetectorHit &hit : ray.detectorHits) {
+        detectorHistograms.at(hit.detectorIndex).Record(hit.hit, hit.intensity);
+      }
+    }
+
+    TPolyMarker3D *marker = new TPolyMarker3D(1);
+    marker->SetPoint(0, sourcePosition.X(), sourcePosition.Y(),
+                     sourcePosition.Z());
+    marker->SetMarkerStyle(29);
+    marker->SetMarkerSize(2.0);
+    marker->SetMarkerColor(kBlack);
+    marker->Draw("same");
+    if (!sourceMarker) {
+      sourceMarker = marker;
     }
   }
-
-  TPolyMarker3D *sourceMarker = new TPolyMarker3D(1);
-  sourceMarker->SetPoint(0, source.X(), source.Y(), source.Z());
-  sourceMarker->SetMarkerStyle(29);
-  sourceMarker->SetMarkerSize(2.0);
-  sourceMarker->SetMarkerColor(kBlack);
-  sourceMarker->Draw("same");
 
   const std::size_t displayedObjects =
       std::min<std::size_t>(scene.objects.size(), 8);

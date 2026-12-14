@@ -27,8 +27,12 @@ struct TracedRay {
   std::vector<TracedDetectorHit> detectorHits;
 };
 
+std::vector<std::size_t> SelectDisplayedRays(std::size_t rayCount,
+                                             std::size_t displayedRayCount);
+
 std::vector<TracedRay>
 TraceRaysParallel(const SceneConfig &scene,
+                  const SourceDescription &source,
                   const std::vector<std::array<double, 3>> &directions,
                   int workerCount, std::atomic<std::size_t> &completedRayCount);
 
